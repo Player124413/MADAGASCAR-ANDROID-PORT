@@ -114,7 +114,7 @@
 
     <!-- One-time, reopenable attribution dialog. HTML links are intentional. -->
     <string name="credits_title">Madagascar Android</string>
-    <string name="credits_message"><![CDATA[<b>Made by Player1444</b><br>Telegram channel: <a href="https://t.me/player1444ports">t.me/player1444ports</a><br><br>Special thanks to <a href="https://github.com/gerisson1996/MADAGASCAR-NX-PORT">gerisson1996/MADAGASCAR-NX-PORT</a>.<br>Without that repository, this Android port would not exist.<br><br>The game itself is not included.]]></string>
+    <string name="credits_message"><![CDATA[<b>Made by Player1444</b><br>Telegram channel: <a href="https://t.me/player1444ports">t.me/player1444ports</a><br><br>Special thanks to <a href="https://github.com/gerisson1996/MADAGASCAR-NX-PORT">gerisson1996/MADAGASCAR-NX-PORT</a>.<br>Without that repository, this Android port would not exist.<br><br>Special thanks to <a href="https://github.com/Ihor-Ihorevych">Ihor-Ihorevych</a> for providing the OpenGL renderer used by this Android port.<br><br>The game itself is not included.]]></string>
 
     <!-- Shared dialogs and ISO import -->
     <string name="dialog_ok">OK</string>

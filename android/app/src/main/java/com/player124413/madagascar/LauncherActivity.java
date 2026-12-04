@@ -32,6 +32,8 @@ import java.io.File;
 /** The standalone launcher and legal game-file setup screen. */
 public final class LauncherActivity extends Activity {
     private static final int REQUEST_IMPORT_FOLDER = 0x4D42;
+    // Bump this key when the first-run attribution changes so existing installs receive the new credits once too.
+    private static final String CREDITS_SHOWN_KEY = "credits_shown_v2";
 
     private File appDirectory;
     private File gameDirectory;
@@ -436,7 +438,7 @@ public final class LauncherActivity extends Activity {
 
     private void showCreditsIfNeeded(boolean force) {
         SharedPreferences preferences = getSharedPreferences("launcher", MODE_PRIVATE);
-        if (!force && preferences.getBoolean("credits_shown", false)) return;
+        if (!force && preferences.getBoolean(CREDITS_SHOWN_KEY, false)) return;
         TextView message = new TextView(this);
         int padding = dp(20);
         message.setPadding(padding, 0, padding, 0);
@@ -451,7 +453,7 @@ public final class LauncherActivity extends Activity {
                 .setView(message)
                 .setPositiveButton(R.string.dialog_ok, null)
                 .show();
-        preferences.edit().putBoolean("credits_shown", true).apply();
+        preferences.edit().putBoolean(CREDITS_SHOWN_KEY, true).apply();
     }
 
     private void addBullet(LinearLayout parent, String value) {

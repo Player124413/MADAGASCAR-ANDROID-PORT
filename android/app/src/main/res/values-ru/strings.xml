@@ -114,7 +114,7 @@
 
     <!-- Окно благодарностей. HTML-ссылки намеренны. -->
     <string name="credits_title">Madagascar Android</string>
-    <string name="credits_message"><![CDATA[<b>Порт сделан Player1444</b><br>Telegram-канал: <a href="https://t.me/player1444ports">t.me/player1444ports</a><br><br>Огромное спасибо репозиторию <a href="https://github.com/gerisson1996/MADAGASCAR-NX-PORT">gerisson1996/MADAGASCAR-NX-PORT</a>.<br>Без него Android-порт не существовал бы.<br><br>Сама игра в приложение не входит.]]></string>
+    <string name="credits_message"><![CDATA[<b>Порт сделан Player1444</b><br>Telegram-канал: <a href="https://t.me/player1444ports">t.me/player1444ports</a><br><br>Огромное спасибо репозиторию <a href="https://github.com/gerisson1996/MADAGASCAR-NX-PORT">gerisson1996/MADAGASCAR-NX-PORT</a>.<br>Без него этот Android-порт не вышел бы.<br><br>Отдельное спасибо <a href="https://github.com/Ihor-Ihorevych">Ihor-Ihorevych</a> за предоставленный OpenGL-рендерер для этого Android-порта.<br><br>Сама игра в приложение не входит.]]></string>
 
     <!-- Общие диалоги и импорт ISO -->
     <string name="dialog_ok">ОК</string>
