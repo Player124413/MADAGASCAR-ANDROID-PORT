@@ -37,8 +37,8 @@ struct Mode {
 Mode Desktop();
 Mode Output();
 float RenderScale(uint32_t guest_height);
-// Host pixels per guest pixel in each axis. Android's edge-to-edge ultrawide presentation can intentionally use
-// independent axes, so a 100% render target matches the physical panel instead of being enlarged and softened later.
+// Host pixels per guest pixel in each axis. Android shares this helper between Vulkan and GLES so render-resolution
+// changes recreate both renderers' targets identically.
 struct RenderScaleFactors {
     float x, y;
 };

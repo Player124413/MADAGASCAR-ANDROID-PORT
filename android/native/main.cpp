@@ -25,7 +25,6 @@
 
 #include "app/app.h"
 #include "build_info.h"
-#include "common/aspect.h"
 #include "common/options.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -270,19 +269,12 @@ float RenderScale(uint32_t guest_height) {
     return guest_height ? std::max(h / guest_height, 0.1f) : 1.0f;
 }
 
-RenderScaleFactors RenderScaleFactorsFor(uint32_t guest_width, uint32_t guest_height) {
-    const game::Options& o = game::Opt();
-    const Mode out = Output();
-    const float percent = dynres::Percent() / 100.0f;
-    const float ssaa = o.anti_aliasing == 2 ? 2.0f : 1.0f;
-    if (!guest_width || !guest_height) return {1.0f, 1.0f};
-    if (game::Ultrawide()) {
-        // The Xbox backbuffer is 4:3. A single height-derived scale made a 100% 21:9 frame only 960 pixels wide on
-        // a 1600-pixel phone, then the present pass bilinearly enlarged it. Match each physical axis instead.
-        return {std::max(out.width * percent * ssaa / guest_width, 0.1f),
-                std::max(out.height * percent * ssaa / guest_height, 0.1f)};
-    }
-    const float scale = std::max(out.height * percent * ssaa / guest_height, 0.1f);
+RenderScaleFactors RenderScaleFactorsFor(uint32_t, uint32_t guest_height) {
+    // Keep every game target on one scale. Scaling the Xbox 4:3 backbuffer independently across an ultrawide panel
+    // made 100% cost 67% more pixels, and multiplied the cost of bloom/shadow/off-screen passes at 67% and 75% too.
+    // The final presenter is point/nearest sampled, so this performance-safe scale remains crisp rather than adding
+    // the host blur that prompted the earlier experiment.
+    const float scale = RenderScale(guest_height);
     return {scale, scale};
 }
 

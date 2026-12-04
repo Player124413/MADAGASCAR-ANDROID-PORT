@@ -1412,8 +1412,8 @@ void GlesBackend::Present(const Surface& front) {
         // the target's first row is the picture's top, the window's first row its bottom: the blit flips
         const PictureRect pic = PictureOnScreen(uint32_t(surf_w_), uint32_t(surf_h_));
         const GLint top = surf_h_ - pic.y, bottom = surf_h_ - pic.y - pic.h;
-        // The original picture is sharp. At 100% ultrawide resolution the target already matches the panel; nearest
-        // also avoids turning any unavoidable non-integer final scaling into the host-added soft blur players saw.
+        // The original picture is sharp. Nearest avoids turning the final ultrawide enlargement into host-added
+        // soft blur, while keeping lower render-resolution settings useful on performance-constrained phones.
         glBlitFramebuffer(0, 0, GLint(t->w), GLint(t->h), pic.x, top, pic.x + pic.w, bottom, GL_COLOR_BUFFER_BIT,
                           GL_NEAREST);
         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);

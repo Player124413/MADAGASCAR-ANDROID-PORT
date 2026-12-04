@@ -70,7 +70,7 @@ PictureRect PictureOnScreen(uint32_t screenWidth, uint32_t screenHeight) {
 }
 
 void RenderScale(uint32_t, uint32_t, uint32_t guestWidth, uint32_t guestHeight, float& sx, float& sy) {
-    // Use the same dynamic-resolution controller and 100%-means-panel-pixels rule as Vulkan.
+    // Use the same dynamic-resolution controller and target scale as Vulkan.
     const app::RenderScaleFactors scale = app::RenderScaleFactorsFor(guestWidth, guestHeight);
     sx = scale.x;
     sy = scale.y;
