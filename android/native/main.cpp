@@ -25,6 +25,7 @@
 
 #include "app/app.h"
 #include "build_info.h"
+#include "common/aspect.h"
 #include "common/options.h"
 #include "core/input.h"
 #include "core/log.h"
