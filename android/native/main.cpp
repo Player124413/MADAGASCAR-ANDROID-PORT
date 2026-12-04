@@ -126,9 +126,9 @@ namespace app {
 namespace {
 
 const char* kModes[] = {"fullscreen", "borderless", "windowed"};
-// Bump when first-run settings change. Version 5 replaces legacy stretch/4:3 choices with the two Android
-// presentations: standard 16:9 and ultrawide 21:9.
-constexpr int kDefaults = 5;
+// Bump when first-run settings change. Version 6 makes the Android-wide 21:9 mode edge-to-edge by default; standard
+// 16:9 remains available in the launcher for players who explicitly prefer it.
+constexpr int kDefaults = 6;
 
 std::filesystem::path File() { return ExeDir() / kGame.settings; }
 
@@ -211,9 +211,9 @@ void Load() {
         game::Opt().anti_aliasing = 0;
     }
     if (migrate_aspect) {
-        // v4 used 0 for display stretch and 1 for original 4:3. Neither is player-facing now: migrate both safely
-        // to the standard Android 16:9 presentation instead of preserving a pillarboxed game view.
-        game::Opt().aspect_ratio = 0;
+        // v4 used 0 for display stretch and 1 for original 4:3. Neither is player-facing now: first normalize to a
+        // supported wide projection, then v6 moves existing Android installs to the edge-to-edge ultrawide default.
+        game::Opt().aspect_ratio = 1;
     }
 }
 
@@ -267,6 +267,22 @@ float RenderScale(uint32_t guest_height) {
     float ssaa = o.anti_aliasing == 2 ? 2.0f : 1.0f;
     float h = Output().height * (dynres::Percent() / 100.0f) * ssaa;
     return guest_height ? std::max(h / guest_height, 0.1f) : 1.0f;
+}
+
+RenderScaleFactors RenderScaleFactorsFor(uint32_t guest_width, uint32_t guest_height) {
+    const game::Options& o = game::Opt();
+    const Mode out = Output();
+    const float percent = dynres::Percent() / 100.0f;
+    const float ssaa = o.anti_aliasing == 2 ? 2.0f : 1.0f;
+    if (!guest_width || !guest_height) return {1.0f, 1.0f};
+    if (game::Ultrawide()) {
+        // The Xbox backbuffer is 4:3. A single height-derived scale made a 100% 21:9 frame only 960 pixels wide on
+        // a 1600-pixel phone, then the present pass bilinearly enlarged it. Match each physical axis instead.
+        return {std::max(out.width * percent * ssaa / guest_width, 0.1f),
+                std::max(out.height * percent * ssaa / guest_height, 0.1f)};
+    }
+    const float scale = std::max(out.height * percent * ssaa / guest_height, 0.1f);
+    return {scale, scale};
 }
 
 // app-specific external storage: the player can reach the logs, saves and settings over USB

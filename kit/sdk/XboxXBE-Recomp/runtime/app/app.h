@@ -37,6 +37,12 @@ struct Mode {
 Mode Desktop();
 Mode Output();
 float RenderScale(uint32_t guest_height);
+// Host pixels per guest pixel in each axis. Android's edge-to-edge ultrawide presentation can intentionally use
+// independent axes, so a 100% render target matches the physical panel instead of being enlarged and softened later.
+struct RenderScaleFactors {
+    float x, y;
+};
+RenderScaleFactors RenderScaleFactorsFor(uint32_t guest_width, uint32_t guest_height);
 // the output is 3:2 or wider: the console reports a widescreen TV and the frame is shown 16:9, else 4:3 as on a 4:3 TV
 bool Widescreen();
 // the kernel's XC_VIDEO_FLAGS say 480p; a game whose menus the flag changes clears it in its init (Cold Fear)

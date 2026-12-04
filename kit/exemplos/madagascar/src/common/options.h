@@ -14,9 +14,13 @@ inline constexpr const char* kLanguages[] = {"int", "fra", "deu", "ita", "esp", 
 struct Options {
     bool skip_intros = false;  // logos at boot and the film after pressing start
     bool fps_counter = false;
-    // 0 is the standard Android widescreen 16:9 picture; 1 is the 21:9 ultrawide presentation.
+    // 0 is the standard Android widescreen 16:9 picture; 1 is the edge-to-edge 21:9 ultrawide presentation.
     // This is read before boot so the title consistently uses its widescreen projection.
+#ifdef MADAGASCAR_ANDROID
+    uint32_t aspect_ratio = 1;
+#else
     uint32_t aspect_ratio = 0;
+#endif
     uint32_t fmv_scale = 0;  // 4:3 films on a wider screen: 0 fill it, top and bottom cut; 1 kept 4:3
     // a look over the frame: 0 none, 1 and 2 a CRT (light, strong), 3 sharpen, 4 vibrant, 5 noir, 6 sepia,
     // 7 night vision, 8 VHS

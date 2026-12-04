@@ -1215,7 +1215,7 @@ private:
     Target* draw_rt_ = nullptr;
     Target* draw_ds_ = nullptr;
     uint32_t guest_w_ = 640, guest_h_ = 480;
-    float scale_ = 1.0f;
+    float scale_x_ = 1.0f, scale_y_ = 1.0f;
     Assembled asm_;
     std::unordered_map<uint32_t, Late> late_;
     std::mutex late_lock_;
@@ -1247,9 +1247,11 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     if (!CreateLayouts() || !CreateFrames() || !CreateSwapchain() || !CreateFixedImages()) return false;
     Begin();
     ui_ = InitUi();
-    scale_ = app::RenderScale(guest_h_);
-    LOGI("vulkan: %ux%u guest, %ux%u screen, render scale %.3f", width, height, swap_extent_.width,
-         swap_extent_.height, scale_);
+    const app::RenderScaleFactors scale = app::RenderScaleFactorsFor(guest_w_, guest_h_);
+    scale_x_ = scale.x;
+    scale_y_ = scale.y;
+    LOGI("vulkan: %ux%u guest, %ux%u screen, render scale %.3fx%.3f", width, height, swap_extent_.width,
+         swap_extent_.height, scale_x_, scale_y_);
     return true;
 }
 
@@ -2403,8 +2405,8 @@ Target* VulkanBackend::EnsureTarget(const Surface& s, bool depth) {
     t.depth = depth;
     t.gw = gw;
     t.gh = gh;
-    t.w = std::max(1u, uint32_t(std::lround(gw * scale_)));
-    t.h = std::max(1u, uint32_t(std::lround(gh * scale_)));
+    t.w = std::max(1u, uint32_t(std::lround(gw * scale_x_)));
+    t.h = std::max(1u, uint32_t(std::lround(gh * scale_y_)));
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                               (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     if (!CreateImage(t.img, depth ? depth_fmt_ : kBgra, t.w, t.h, 1, 1, 1, usage, VK_IMAGE_VIEW_TYPE_2D)) {
@@ -2550,7 +2552,8 @@ bool VulkanBackend::Shrink(Image& src, uint32_t w, uint32_t h, Image& down, uint
 Image* VulkanBackend::CopySource(Target& t, Image& down) {
     if (t.depth) return nullptr;
     if (t.w != t.gw || t.h != t.gh) {
-        uint32_t taps = uint32_t(std::ceil(float(t.w) / t.gw - 1e-3f));
+        const float scale = std::max(float(t.w) / t.gw, float(t.h) / t.gh);
+        uint32_t taps = uint32_t(std::ceil(scale - 1e-3f));
         return Shrink(t.img, t.gw, t.gh, down, std::max(taps, 1u)) ? &down : nullptr;
     }
     Transition(t.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -2904,14 +2907,14 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     Target& bt = draw_rt_ ? *draw_rt_ : *draw_ds_;
     float W = float(bt.w), H = float(bt.h);
     SetViewport(0, 0, W, H);
-    float sc = W / size.w;
-    int32_t x0 = int32_t(s.viewport.x * sc), y0 = int32_t(s.viewport.y * sc);
-    int32_t x1 = int32_t((s.viewport.x + s.viewport.w) * sc), y1 = int32_t((s.viewport.y + s.viewport.h) * sc);
+    const float sx = W / size.w, sy = H / size.h;
+    int32_t x0 = int32_t(s.viewport.x * sx), y0 = int32_t(s.viewport.y * sy);
+    int32_t x1 = int32_t((s.viewport.x + s.viewport.w) * sx), y1 = int32_t((s.viewport.y + s.viewport.h) * sy);
     if (s.scissor_count) {
-        x0 = std::max(x0, int32_t(s.scissors[0] * sc));
-        y0 = std::max(y0, int32_t(s.scissors[1] * sc));
-        x1 = std::min(x1, int32_t(s.scissors[2] * sc));
-        y1 = std::min(y1, int32_t(s.scissors[3] * sc));
+        x0 = std::max(x0, int32_t(s.scissors[0] * sx));
+        y0 = std::max(y0, int32_t(s.scissors[1] * sy));
+        x1 = std::min(x1, int32_t(s.scissors[2] * sx));
+        y1 = std::min(y1, int32_t(s.scissors[3] * sy));
     }
     SetScissor(std::clamp(x0, 0, int32_t(W)), std::clamp(y0, 0, int32_t(H)), std::clamp(x1, 0, int32_t(W)),
                std::clamp(y1, 0, int32_t(H)));
@@ -2929,9 +2932,9 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 }
 
 VkRect2D ScaledRect(const Target& t, int x0, int y0, int x1, int y1) {
-    float sc = float(t.w) / t.gw;
-    int32_t l = std::clamp(int32_t(x0 * sc), 0, int32_t(t.w)), tp = std::clamp(int32_t(y0 * sc), 0, int32_t(t.h));
-    int32_t r = std::clamp(int32_t(x1 * sc), 0, int32_t(t.w)), b = std::clamp(int32_t(y1 * sc), 0, int32_t(t.h));
+    const float sx = float(t.w) / t.gw, sy = float(t.h) / t.gh;
+    int32_t l = std::clamp(int32_t(x0 * sx), 0, int32_t(t.w)), tp = std::clamp(int32_t(y0 * sy), 0, int32_t(t.h));
+    int32_t r = std::clamp(int32_t(x1 * sx), 0, int32_t(t.w)), b = std::clamp(int32_t(y1 * sy), 0, int32_t(t.h));
     return {{l, tp}, {uint32_t(std::max(r - l, 0)), uint32_t(std::max(b - tp, 0))}};
 }
 
@@ -3161,10 +3164,15 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &b);
-    // the frame letterboxed to the game's aspect over black
-    float aspect = game::Aspect();
+    // Standard mode preserves a 16:9 rectangle. Ultrawide is the Android edge-to-edge option: real phones are often
+    // 20:9, so using every swapchain pixel is preferred over manufacturing thin black bars for an exact 21:9 box.
     float w = float(swap_extent_.width), h = float(swap_extent_.height);
-    float vw = std::min(w, h * aspect), vh = vw / aspect;
+    float vw = w, vh = h;
+    if (!game::Ultrawide()) {
+        float aspect = game::Aspect();
+        vw = std::min(w, h * aspect);
+        vh = vw / aspect;
+    }
     uint32_t filter = std::min(game::Opt().screen_filter, 8u);
     uint32_t crt = filter <= 2 ? filter : 0;
     bool fxaa = game::Opt().anti_aliasing == 1, ssaa = game::Opt().anti_aliasing == 2;
@@ -3323,8 +3331,8 @@ void VulkanBackend::ReleaseOldTextures() {
 }
 
 void VulkanBackend::ApplySettings() {
-    float want = app::RenderScale(guest_h_);
-    if (std::fabs(want - scale_) <= 1e-4f) return;
+    const app::RenderScaleFactors want = app::RenderScaleFactorsFor(guest_w_, guest_h_);
+    if (std::fabs(want.x - scale_x_) <= 1e-4f && std::fabs(want.y - scale_y_) <= 1e-4f) return;
     Submit(true, false);
     for (auto& [key, t] : targets_) {
         Retire(t.img);
@@ -3332,8 +3340,9 @@ void VulkanBackend::ApplySettings() {
     }
     targets_.clear();
     draw_rt_ = draw_ds_ = nullptr;
-    scale_ = want;
-    LOGI("vulkan: render scale %.3f", scale_);
+    scale_x_ = want.x;
+    scale_y_ = want.y;
+    LOGI("vulkan: render scale %.3fx%.3f", scale_x_, scale_y_);
 }
 
 void VulkanBackend::SavePipelineCache() {

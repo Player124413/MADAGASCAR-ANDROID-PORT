@@ -70,7 +70,7 @@
     <string name="graphics_renderer_vulkan">Только Vulkan</string>
     <string name="graphics_renderer_gles">Только OpenGL ES 3.2</string>
     <string name="graphics_aspect_16_9">Стандартный 16:9</string>
-    <string name="graphics_aspect_21_9">Ультраширокий 21:9</string>
+    <string name="graphics_aspect_21_9">Ультраширокий 21:9 — на весь экран</string>
     <string name="graphics_render_scale">Разрешение рендера</string>
     <string name="graphics_screen_filter">Фильтр экрана</string>
     <string name="graphics_brightness">Яркость</string>

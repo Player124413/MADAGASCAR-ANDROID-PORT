@@ -70,7 +70,7 @@
     <string name="graphics_renderer_vulkan">Vulkan only</string>
     <string name="graphics_renderer_gles">OpenGL ES 3.2 only</string>
     <string name="graphics_aspect_16_9">Standard 16:9</string>
-    <string name="graphics_aspect_21_9">Ultrawide 21:9</string>
+    <string name="graphics_aspect_21_9">Ultrawide 21:9 — fill screen</string>
     <string name="graphics_render_scale">Render resolution</string>
     <string name="graphics_screen_filter">Screen filter</string>
     <string name="graphics_brightness">Brightness</string>

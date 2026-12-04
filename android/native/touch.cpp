@@ -1790,10 +1790,13 @@ bool Cursor(float& x, float& y, bool& down) {
         py = touch::g_cursor_y;
         touch_down = touch::g_cursor_touch && (touch::g_cursor_down || NowMs() < touch::g_cursor_tap_until);
     }
-    // the frame is shown in the middle of the window
-    float aspect = game::Aspect();
-    float vw = std::min(float(w), float(h) * aspect);
-    float vh = vw / aspect;
+    // Standard mode is centred at 16:9; the Android ultrawide option deliberately fills the entire phone panel.
+    float vw = float(w), vh = float(h);
+    if (!game::Ultrawide()) {
+        float aspect = game::Aspect();
+        vw = std::min(float(w), float(h) * aspect);
+        vh = vw / aspect;
+    }
     x = (px - (float(w) - vw) / 2) / vw;
     y = (py - (float(h) - vh) / 2) / vh;
     down = touch_down || Down(VK_LBUTTON);

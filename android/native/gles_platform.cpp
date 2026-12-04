@@ -56,6 +56,11 @@ uint32_t GetResolutionPercent() { return dynres::Percent(); }
 namespace host {
 
 PictureRect PictureOnScreen(uint32_t screenWidth, uint32_t screenHeight) {
+    if (game::Ultrawide()) {
+        // Phones are commonly 20:9 rather than precisely 21:9. This mode intentionally uses every panel pixel
+        // instead of creating thin bars to preserve a mathematical 21:9 rectangle.
+        return {0, 0, int32_t(screenWidth), int32_t(screenHeight)};
+    }
     const float aspect = game::Aspect();
     const float width = std::min(float(screenWidth), float(screenHeight) * aspect);
     const int32_t pictureWidth = int32_t(width);
@@ -64,11 +69,11 @@ PictureRect PictureOnScreen(uint32_t screenWidth, uint32_t screenHeight) {
             pictureHeight};
 }
 
-void RenderScale(uint32_t, uint32_t, uint32_t, uint32_t guestHeight, float& sx, float& sy) {
-    // Use the same dynamic-resolution controller as Vulkan. The game redraws targets after a scale change.
-    const float scale = app::RenderScale(guestHeight);
-    sx = scale;
-    sy = scale;
+void RenderScale(uint32_t, uint32_t, uint32_t guestWidth, uint32_t guestHeight, float& sx, float& sy) {
+    // Use the same dynamic-resolution controller and 100%-means-panel-pixels rule as Vulkan.
+    const app::RenderScaleFactors scale = app::RenderScaleFactorsFor(guestWidth, guestHeight);
+    sx = scale.x;
+    sy = scale.y;
 }
 
 void FramePacer::Pace() {

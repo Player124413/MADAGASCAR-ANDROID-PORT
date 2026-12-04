@@ -16,8 +16,9 @@ import java.util.regex.Pattern;
 /** Launcher-side editor for the graphics keys read by android/native/main.cpp and game_info.cpp. */
 final class GraphicsSettings {
     static final String FILE_NAME = "madagascar.toml";
-    // Must match android/native/main.cpp. Version 5 migrates legacy stretch/4:3 choices to the standard 16:9 view.
-    private static final int DEFAULTS_VERSION = 5;
+    // Must match android/native/main.cpp. Version 6 migrates the Android default to edge-to-edge ultrawide; the
+    // launcher still exposes standard 16:9 as an explicit player choice.
+    private static final int DEFAULTS_VERSION = 6;
 
     static final int[] RENDER_SCALES = {50, 67, 75, 85, 100};
     // 0 is the persisted/native unlimited value. The game keeps its original 30 Hz simulation at every high
@@ -31,8 +32,8 @@ final class GraphicsSettings {
     static final int[] BRIGHTNESS = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
 
     static final class Config {
-        // 0 is standard 16:9; 1 is the 21:9 ultrawide presentation.
-        int aspectRatio;
+        // 0 is standard 16:9; 1 is the edge-to-edge 21:9 ultrawide presentation.
+        int aspectRatio = 1;
         int renderPercent = 100;
         int fpsCap = 30;
         boolean vsync = true;
@@ -104,8 +105,9 @@ final class GraphicsSettings {
                 config.antiAliasing = 0;
             }
             if (defaults < DEFAULTS_VERSION) {
-                // v4 used stretch and original 4:3. The launcher now exposes only its two Android-wide formats.
-                config.aspectRatio = 0;
+                // Earlier Android defaults showed a narrow centred picture on modern 20:9/21:9 phones. Preserve
+                // standard 16:9 as a choice, but migrate the old default to the edge-to-edge ultrawide presentation.
+                config.aspectRatio = 1;
             }
         } catch (Exception ignored) {
             // The native host also uses conservative defaults when a settings file cannot be parsed.

@@ -17,6 +17,7 @@ inline float Aspect() {
     return aspect;
 }
 // The picture always fills the chosen widescreen presentation.
+inline bool Ultrawide() { return std::min(Opt().aspect_ratio, 1u) == 1; }
 inline float Narrow() { return 4.0f / 3.0f / Aspect(); }
 inline bool Wide() { return true; }
 
