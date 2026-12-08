@@ -638,7 +638,6 @@ constexpr Preset kPresets[] = {{"default", "DEFAULT", &kMadagascar}};
 
 constexpr float kStickZone = 0.42f;    // share of the width from the left a touch takes the stick in
 constexpr float kLookCounts = 1800.0f;  // mouse counts a swipe across the screen's width turns: 90 degrees
-constexpr uint64_t kShownMs = 8000;     // the controls hide this long after the last touch while a pad is plugged in
 
 // a touch in the menus is a tap, a swipe up or down that scrolls, or the cursor held down (a slider dragged): which,
 // once it moved or stayed long enough to tell
@@ -670,7 +669,6 @@ float g_cursor_x = 0, g_cursor_y = 0;  // the menu cursor, pixels
 bool g_cursor_down = false;
 bool g_cursor_touch = false;  // the cursor follows a finger, not the mouse
 uint64_t g_cursor_tap_until = 0;  // a tap holds the cursor down this long, so the menu sees a click
-std::atomic<uint64_t> g_touch_ms{0};
 std::atomic<uint64_t> g_back_until{0};  // the back key's tap of Start or B lasts until then
 constexpr uint64_t kBackTapMs = 120;
 
@@ -1097,12 +1095,6 @@ void FingerUp(SDL_FingerID id) {
     Recount();
 }
 
-bool PadPlugged() {
-    int n = 0;
-    if (SDL_JoystickID* ids = SDL_GetGamepads(&n)) SDL_free(ids);
-    return n > 0;
-}
-
 void KeyEvent(const SDL_KeyboardEvent& k) {
     // Android's back key: out of the layout editor or the settings panel, else the game's pause menu (its options
     // are the settings), in the game's menus back out of them
@@ -1176,7 +1168,6 @@ bool OnEvent(const SDL_Event& e) {
         case SDL_EVENT_FINGER_MOTION:
         case SDL_EVENT_FINGER_UP:
         case SDL_EVENT_FINGER_CANCELED: {
-            g_touch_ms = NowMs();
             float x = e.tfinger.x * Width(), y = e.tfinger.y * Height();
             std::lock_guard lock(g_lock);
             EnsureLayout();
@@ -1247,7 +1238,10 @@ void Apply(int port, input::Pad& pad) {
     if (used) pad.connected = true;
 }
 
-bool Shown() { return g_enabled && (!PadPlugged() || NowMs() - g_touch_ms < kShownMs); }
+// A connected or misidentified Android gamepad must not silently hide enabled virtual controls. The launcher owns
+// gamepad-only mode through layout.toml's explicit `enabled = false`; otherwise the requested six controls remain
+// visible from boot, through videos/loading and in gameplay without requiring an initial tap.
+bool Shown() { return g_enabled; }
 
 namespace {
 
