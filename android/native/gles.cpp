@@ -44,6 +44,7 @@
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
 #include "kernel/kernel.h"
+#include "kernel/memory.h"
 
 namespace gpu {
 
@@ -181,6 +182,7 @@ const char* GlError(GLenum e) {
 
 struct GlTarget {
     GLuint tex = 0;
+    GLuint feedback = 0;  // snapshot used when a draw samples the colour/depth target it is writing
     bool depth = false;
     uint32_t w = 0, h = 0;    // the host texture: the guest size times the render scale
     uint32_t gw = 0, gh = 0;  // the console surface's size, which the title's rects and viewports are in
@@ -269,8 +271,8 @@ public:
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override;
     void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects, uint32_t dst_points) override;
     void Present(const Surface& front) override;
-    void Sync(uint32_t, uint32_t) override { LOG_FIRST(1, "gles: read-back of a render target is not implemented"); }
-    void SyncLate(uint32_t) override {}
+    void Sync(uint32_t data, uint32_t size) override;
+    void SyncLate(uint32_t data) override { Sync(data, 0); }
     void Flush() override;
     void SetGamma(const uint8_t*) override {}
     void GetReport(uint32_t report) override;
@@ -614,6 +616,46 @@ void GlesBackend::Flush() {
     glFlush();
 }
 
+// A D3D lock may ask for a render target's pixels on the CPU. Read the GLES target back in the guest's top-first
+// BGRA layout; glReadPixels row zero is the target's top row in this backend's flipped-target convention.
+void GlesBackend::Sync(uint32_t data, uint32_t) {
+    if (!MakeCurrent()) return;
+    data = mem::VirtualFromPhysical(data);
+    auto it = targets_.find(uint64_t(data) << 1);
+    if (it == targets_.end() || it->second.depth) return;
+    GlTarget& t = it->second;
+    const GLenum attachment = GL_COLOR_ATTACHMENT0;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, present_fbo_);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, t.tex, 0);
+    glReadBuffer(attachment);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    staging_.resize(size_t(t.w) * t.h * 4);
+    glReadPixels(0, 0, GLsizei(t.w), GLsizei(t.h), GL_RGBA, GL_UNSIGNED_BYTE, staging_.data());
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, 0, 0);
+    bool read_ok = true;
+    for (GLenum e; (e = glGetError()) != GL_NO_ERROR;) {
+        LOG_FIRST(8, "gles: %s at render-target read-back (0x%04X)", GlError(e), e);
+        read_ok = false;
+    }
+    bound_fbo_ = ~0u;
+    if (!read_ok) return;
+
+    const uint32_t pitch = (t.gw * 4 + 63) & ~63u;
+    uint8_t* guest = static_cast<uint8_t*>(kernel::HostPtr(data));
+    for (uint32_t y = 0; y < t.gh; y++) {
+        const uint32_t sy = std::min(uint32_t((uint64_t(y) * t.h + t.gh / 2) / t.gh), t.h - 1);
+        uint8_t* dst = guest + size_t(y) * pitch;
+        for (uint32_t x = 0; x < t.gw; x++) {
+            const uint32_t sx = std::min(uint32_t((uint64_t(x) * t.w + t.gw / 2) / t.gw), t.w - 1);
+            const uint8_t* src = &staging_[(size_t(sy) * t.w + sx) * 4];
+            dst[x * 4 + 0] = src[2];
+            dst[x * 4 + 1] = src[1];
+            dst[x * 4 + 2] = src[0];
+            dst[x * 4 + 3] = src[3];
+        }
+    }
+}
+
 void GlesBackend::WaitGpuFrame(uint64_t n) {
     // any thread: EGL fences may be waited on without the context
     EGLSyncKHR sync = EGL_NO_SYNC_KHR;
@@ -648,7 +690,8 @@ void GlesBackend::ReleaseTarget(GlTarget& t) {
         }
     }
     glDeleteTextures(1, &t.tex);
-    t.tex = 0;
+    if (t.feedback) glDeleteTextures(1, &t.feedback);
+    t.tex = t.feedback = 0;
 }
 
 GlTarget* GlesBackend::EnsureTarget(const Surface& s, bool depth) {
@@ -656,7 +699,10 @@ GlTarget* GlesBackend::EnsureTarget(const Surface& s, bool depth) {
     uint32_t gw, gh;
     SurfaceSize(s, gw, gh);
     if (!gw || !gh) return nullptr;
-    const uint64_t key = uint64_t(s.data) << 1 | (depth ? 1 : 0);
+    // Surface::data is the physical address saved in the Xbox resource, while TextureDesc::data and Sync use its
+    // contiguous virtual alias. Normalize here so a target is found again when the game samples or locks it.
+    const uint32_t data = mem::VirtualFromPhysical(s.data);
+    const uint64_t key = uint64_t(data) << 1 | (depth ? 1 : 0);
     auto it = targets_.find(key);
     if (it != targets_.end()) {
         if (it->second.gw == gw && it->second.gh == gh) return &it->second;
@@ -669,8 +715,8 @@ GlTarget* GlesBackend::EnsureTarget(const Surface& s, bool depth) {
     t.gh = gh;
     t.w = std::max(1u, uint32_t(std::lround(gw * sx_)));
     t.h = std::max(1u, uint32_t(std::lround(gh * sy_)));
-    t.data = s.data;
-    LOGI("gles: new %s target %08X %ux%u at %ux%u", depth ? "depth" : "colour", s.data, gw, gh, t.w, t.h);
+    t.data = data;
+    LOGI("gles: new %s target %08X %ux%u at %ux%u", depth ? "depth" : "colour", data, gw, gh, t.w, t.h);
     glGenTextures(1, &t.tex);
     glBindTexture(GL_TEXTURE_2D, t.tex);
     glTexStorage2D(GL_TEXTURE_2D, 1, depth ? kDepthFormat : GL_RGBA8, GLsizei(t.w), GLsizei(t.h));
@@ -887,12 +933,25 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
         tit->second.gh == d.height) {
         GlTarget& t = tit->second;
         if (&t == bound_rt_ || &t == bound_ds_) {
-            LOG_FIRST(2, "gles: a draw samples the target it renders to; reading a dummy");
-            return false;
+            // OpenGL cannot sample an attachment while it is being rendered to. Snapshot it first, matching Vulkan's
+            // feedback image, instead of silently substituting a black dummy and losing glow/water/post-process draws.
+            if (!t.feedback) {
+                glGenTextures(1, &t.feedback);
+                glBindTexture(GL_TEXTURE_2D, t.feedback);
+                glTexStorage2D(GL_TEXTURE_2D, 1, t.depth ? kDepthFormat : GL_RGBA8, GLsizei(t.w), GLsizei(t.h));
+            }
+            glCopyImageSubData(t.tex, GL_TEXTURE_2D, 0, 0, 0, 0, t.feedback, GL_TEXTURE_2D, 0, 0, 0, 0,
+                               GLsizei(t.w), GLsizei(t.h), 1);
+            if (glGetError() != GL_NO_ERROR) {
+                LOG_FIRST(8, "gles: feedback copy %ux%u failed; using a dummy", t.w, t.h);
+                return false;
+            }
+            stages.tex[stage] = t.feedback;
+        } else {
+            stages.tex[stage] = t.tex;
         }
         if (fi.depth) info.shadow = ShadowDepthKind(d.format);
         else info.flags |= kTexTarget;
-        stages.tex[stage] = t.tex;
         return true;
     }
     if (fi.host == Host::None || fi.depth) return false;
@@ -1099,10 +1158,6 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     perf_.draws++;
     Assembled& a = asm_;
     if (!Assemble(s, prim, start, count, indices, a)) return;
-    if (a.topology == Topology::Points) {
-        LOG_FIRST(1, "gles: point lists are not drawn yet");
-        return;
-    }
 
     GlTarget* rt = EnsureTarget(s.rt, false);
     GlTarget* ds = s.rs[kRsZEnable] || s.rs[kRsStencilEnable] ? EnsureTarget(s.zs, true) : nullptr;
@@ -1248,8 +1303,12 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     }
     enabled_attribs_ = enabled;
 
-    const GLenum mode = a.topology == Topology::Lines ? (a.strip ? GL_LINE_STRIP : GL_LINES)
-                                                      : (a.strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES);
+    const GLenum mode = a.topology == Topology::Points ? GL_POINTS
+                        : a.topology == Topology::Lines ? (a.strip ? GL_LINE_STRIP : GL_LINES)
+                                                        : (a.strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES);
+    // The Xbox point primitive covers a console pixel. GLES's raster point is the closest portable equivalent; scale
+    // it with the render target so particles remain visible at 67%, 75% and 100% internal resolution.
+    if (a.topology == Topology::Points) glPointSize(std::max(1.0f, 0.5f * (sx_ + sy_)));
     if (a.index_count) {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_.buffer());
         glDrawElementsBaseVertex(mode, GLsizei(a.index_count), a.index16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
