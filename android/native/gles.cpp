@@ -461,7 +461,10 @@ bool GlesBackend::InitUi() {
     std::lock_guard lock(app::UiLock());
     if (!ImGui::GetCurrentContext()) return false;
     ImGui::GetIO().BackendRendererName = "opengl_es3";
-    return ImGui_ImplOpenGL3_Init("#version 320 es");
+    // ImGui 1.91's OpenGL backend selects its GLES shader pair for exactly GLSL ES 3.00. Passing 3.20 instead makes
+    // it select the desktop GLSL 1.30 fragment shader, which lacks the precision declaration required by GLES and
+    // compiles to no usable UI program. GLSL ES 3.00 is fully valid in the ES 3.2 context and renders the overlay.
+    return ImGui_ImplOpenGL3_Init("#version 300 es");
 }
 
 void GlesBackend::RenderUi() {
