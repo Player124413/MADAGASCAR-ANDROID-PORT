@@ -574,8 +574,13 @@ bool GlesBackend::Init(uint32_t width, uint32_t height) {
     GLint major = 0, minor = 0;
     glGetIntegerv(GL_MAJOR_VERSION, &major);
     glGetIntegerv(GL_MINOR_VERSION, &minor);
-    LOGI("gles: %s, %s, %s", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION),
-         (const char*)glGetString(GL_VENDOR));
+    const char* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const char* vendor = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
+    // The release log must carry this identity: different Adreno firmware revisions expose materially different GLES
+    // behavior, and it is the only reliable way to connect a visual report to a driver workaround.
+    LOGR("gles: renderer %s; version %s; vendor %s", renderer ? renderer : "?", version ? version : "?",
+         vendor ? vendor : "?");
     if (major * 10 + minor < 32) {
         LOGE("gles: OpenGL ES %d.%d, the renderer needs 3.2", major, minor);
         return false;
@@ -587,8 +592,15 @@ bool GlesBackend::Init(uint32_t width, uint32_t height) {
         extensions_ += reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, GLuint(i)));
         extensions_ += ' ';
     }
+    // Snapdragon 6 Gen 1 phones, including the HONOR ALI-NX1, use Adreno 710. Its system GLES driver advertises
+    // optional clip-control and noperspective paths, yet visual-corruption reports exist for this family. Neither is
+    // required here: SPIRV-Cross has a standards-compliant depth-range fallback, and the only noperspective varying
+    // is a screen quad whose vertices all have the same w. Prefer those deterministic paths on this driver rather
+    // than trusting an optional extension for every game draw.
+    const bool adreno_710 = renderer && std::strstr(renderer, "Adreno (TM) 710");
     auto clip = reinterpret_cast<ClipControlFn>(eglGetProcAddress("glClipControlEXT"));
-    clip_control_ = HasExtension("GL_EXT_clip_control") && clip;
+    const bool clip_advertised = HasExtension("GL_EXT_clip_control") && clip;
+    clip_control_ = clip_advertised && !adreno_710;
     if (clip_control_) clip(kLowerLeft, kZeroToOne);
     s3tc_ = HasExtension("GL_EXT_texture_compression_s3tc") ||
             (HasExtension("GL_EXT_texture_compression_dxt1") && HasExtension("GL_ANGLE_texture_compression_dxt3") &&
@@ -596,15 +608,19 @@ bool GlesBackend::Init(uint32_t width, uint32_t height) {
     norm16_ = HasExtension("GL_EXT_texture_norm16");
     float_linear_ = HasExtension("GL_OES_texture_float_linear");
     anisotropic_ = HasExtension("GL_EXT_texture_filter_anisotropic");
-    noperspective_ = HasExtension("GL_NV_shader_noperspective_interpolation");
+    const bool noperspective_advertised = HasExtension("GL_NV_shader_noperspective_interpolation");
+    noperspective_ = noperspective_advertised && !adreno_710;
     if (anisotropic_) glGetFloatv(kMaxAnisotropyLimit, &max_anisotropy_);
     glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &ubo_align_);
     auto storage = HasExtension("GL_EXT_buffer_storage")
                        ? reinterpret_cast<BufferStorageFn>(eglGetProcAddress("glBufferStorageEXT"))
                        : nullptr;
-    LOGI("gles: clip control %s, BC extension %s (CPU decode), norm16 %s, float linear %s, anisotropy %.0f, buffer storage %s",
-         clip_control_ ? "yes" : "no", s3tc_ ? "advertised" : "absent", norm16_ ? "yes" : "no",
-         float_linear_ ? "yes" : "no", anisotropic_ ? max_anisotropy_ : 0.0f, storage ? "yes" : "no");
+    LOGR("gles: clip control %s%s; noperspective %s%s; BC extension %s (CPU decode); norm16 %s; float linear %s; "
+         "anisotropy %.0f; buffer storage %s", clip_control_ ? "on" : "off",
+         adreno_710 && clip_advertised ? " (Adreno 710 workaround)" : "", noperspective_ ? "on" : "off",
+         adreno_710 && noperspective_advertised ? " (Adreno 710 workaround)" : "", s3tc_ ? "advertised" : "absent",
+         norm16_ ? "yes" : "no", float_linear_ ? "yes" : "no", anisotropic_ ? max_anisotropy_ : 0.0f,
+         storage ? "yes" : "no");
 
     vertices_.Init(GL_ARRAY_BUFFER, kVertexRegion, 16, storage);
     indices_.Init(GL_ELEMENT_ARRAY_BUFFER, kIndexRegion, 4, storage);
