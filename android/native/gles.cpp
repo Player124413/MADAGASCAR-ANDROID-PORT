@@ -32,7 +32,6 @@
 #include <vector>
 
 #include "app/app.h"
-#include "common/options.h"
 #include "core/log.h"
 #include "host.h"
 #include "dxgiformat.h"
@@ -1341,10 +1340,10 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
     if (s.rs[kRsFillMode] == kFillWireframe) LOG_FIRST(1, "gles: wireframe is drawn solid (ES has no polygon mode)");
 }
 
-// The game's glow is a low-resolution colour target additively composited over the full game frame. Do not let it
-// become an unconditional soft-focus effect: the same `bloom` option already controls this path in Vulkan, and GLES
-// must make the identical decision. Ordinary smaller targets (minimaps, UI, reflections) do not satisfy the full-frame
-// destination and additive-blend signature, so they are never filtered out.
+// An undersized colour target additively composited over the full game frame is the unstable Android glow path: on
+// affected levels it turns into a soft-focus copy of the whole world. Omit precisely that signature on GLES, matching
+// Vulkan. Ordinary smaller targets (minimaps, UI, reflections) do not satisfy the full-frame destination and additive
+// blend signature, so they are never filtered out.
 bool GlesBackend::GlowComposite(const State& s, const DrawTextures& stages) const {
     constexpr uint32_t kBlendOne = 1;
     if (!bound_rt_ || bound_rt_->gw < guest_w_ || !SimpleState(s, kMBlendEnable) ||
@@ -1352,8 +1351,8 @@ bool GlesBackend::GlowComposite(const State& s, const DrawTextures& stages) cons
         return false;
     for (int i = 0; i < 4; i++) {
         if (!stages.gw[i] || stages.gw[i] * 2 > bound_rt_->gw) continue;
-        LOG_FIRST_REPORT(16, "gles: bloom off skips %u wide onto %u wide, src blend %u", stages.gw[i], bound_rt_->gw,
-                         SimpleState(s, kMSrcBlend));
+        LOG_FIRST_REPORT(16, "gles: skips undersized additive post-process %u wide onto %u wide, src blend %u",
+                         stages.gw[i], bound_rt_->gw, SimpleState(s, kMSrcBlend));
         return true;
     }
     return false;
@@ -1400,7 +1399,7 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
         PerfTimer bind_timer(perf_.bind_ms);
         for (int i = 0; i < 4; i++) BindTexture(s, i, stages);
     }
-    if (!game::Opt().bloom && GlowComposite(s, stages)) return;
+    if (GlowComposite(s, stages)) return;
     PixelKey pk = MakePixelKey(s, stages.info);
     pk.quad = sh.quad;
     sh.pkey = Hash(&pk, sizeof(pk));

@@ -103,7 +103,7 @@ The extractor supports a game-partition XISO and an original-disc layout with th
 1. Install the APK. The launcher requests no broad storage permission.
 2. Choose **Import Xbox ISO** or **Import folder with default.xbe**. The selected content is copied into the application’s scoped external-files directory, so the game can read it after the document picker closes.
 3. Tap **Launch game** after the launcher reports that the files are ready.
-4. Before launch, choose **Edit touch controls** in the launcher. Drag the fixed left stick or one of **A/B/X/Y/Start**, use **– Size** / **+ Size**, then save; the launcher writes the same `layout.toml` used by the native host. Switch **Touch controls** off here for gamepad-only play. Choose **Graphics and performance** to select **Standard 16:9** or **Ultrawide 21:9**, choose Auto/Vulkan/OpenGL ES rendering, then set render scale, filters, brightness/OLED, a **30/45/60/90/120 FPS or Unlimited** presentation cap, v-sync, anisotropic filtering, dynamic-resolution bounds, anti-aliasing, bloom, fog and HDR. High presentation choices retain the original 30 Hz game simulation. Both groups apply on the next game launch.
+4. Before launch, choose **Edit touch controls** in the launcher. Drag the fixed left stick or one of **A/B/X/Y/Start**, use **– Size** / **+ Size**, then save; the launcher writes the same `layout.toml` used by the native host. Switch **Touch controls** off here for gamepad-only play. Choose **Graphics and performance** to select **Standard 16:9** or **Ultrawide 21:9**, choose Auto/Vulkan/OpenGL ES rendering, then set render scale, filters, brightness/OLED, a **30/45/60/90/120 FPS or Unlimited** presentation cap, v-sync, anisotropic filtering, dynamic-resolution bounds, anti-aliasing, fog and HDR. High presentation choices retain the original 30 Hz game simulation. Both groups apply on the next game launch.
 5. In game, use the permanently visible left stick to move: push it up to go forward, down to move backward, and sideways to strafe. Drag a free area of the screen with another finger to turn the camera when the game exposes its normal right-stick camera control; this works alongside the movement stick and five face/start controls. **Start** opens the pause/options flow. The compact Touch Controls and Graphics pages remain available for adjustments during play.
 
 The app uses a landscape, immersive activity and keeps the screen awake while gameplay is active. Back/recents will pause rendering/audio through the SDL lifecycle and recreate the active Vulkan or OpenGL ES surface as necessary.
@@ -113,7 +113,7 @@ The app uses a landscape, immersive activity and keeps the screen awake while ga
 The source contains conservative compatibility work, but it is not proof of compatibility. Before a release, test a clean install and at least one gameplay session on a Vulkan 1.1+ Mali device (for example G76/G77/G78), checking:
 
 1. boot/import and a resume from background;
-2. cutscenes, HUD, fog, bloom, translucent effects and rapid scene changes for corruption/flicker;
+2. cutscenes, HUD, fog, translucent effects and rapid scene changes for corruption/flicker;
 3. at least ten minutes of gameplay while monitoring thermal throttling and FPS;
 4. low-memory recovery and an orientation/surface recreation;
 5. a saved custom touch layout, Bluetooth controller, and gyro if available.

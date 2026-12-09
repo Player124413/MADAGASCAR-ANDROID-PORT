@@ -84,7 +84,6 @@
     <string name="graphics_dynamic_max">Maximum resolution</string>
     <string name="graphics_dynamic_hold">Quality recovery delay</string>
     <string name="graphics_anti_aliasing">Anti-aliasing</string>
-    <string name="graphics_bloom">Bloom</string>
     <string name="graphics_fog">Fog</string>
     <string name="graphics_hdr">HDR tone mapping</string>
     <string name="graphics_percent">%1$d%%</string>

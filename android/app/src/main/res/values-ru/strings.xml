@@ -84,7 +84,6 @@
     <string name="graphics_dynamic_max">Максимальное разрешение</string>
     <string name="graphics_dynamic_hold">Задержка возврата качества</string>
     <string name="graphics_anti_aliasing">Сглаживание</string>
-    <string name="graphics_bloom">Свечение</string>
     <string name="graphics_fog">Туман</string>
     <string name="graphics_hdr">Тональная HDR-коррекция</string>
     <string name="graphics_percent">%1$d%%</string>

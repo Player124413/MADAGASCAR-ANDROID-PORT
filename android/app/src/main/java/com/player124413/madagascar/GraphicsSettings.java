@@ -16,9 +16,8 @@ import java.util.regex.Pattern;
 /** Launcher-side editor for the graphics keys read by android/native/main.cpp and game_info.cpp. */
 final class GraphicsSettings {
     static final String FILE_NAME = "madagascar.toml";
-    // Must match android/native/main.cpp. Version 7 makes the low-resolution glow pass opt-in: it can blur the full
-    // frame on a renderer that has not yet proven that its post-process target chain is exact.
-    private static final int DEFAULTS_VERSION = 7;
+    // Must match android/native/main.cpp. Version 8 permanently removes the unstable low-resolution glow pass.
+    private static final int DEFAULTS_VERSION = 8;
 
     static final int[] RENDER_SCALES = {50, 67, 75, 85, 100};
     // 0 is the persisted/native unlimited value. The game keeps its original 30 Hz simulation at every high
@@ -41,8 +40,6 @@ final class GraphicsSettings {
         int screenFilter;
         int brightness = 5;
         int oledScreen;
-        // Keep the unmodified game image sharp by default. Bloom remains a player-controlled opt-in effect.
-        boolean bloom;
         boolean fog = true;
         int antiAliasing;
         boolean hdr;
@@ -89,7 +86,6 @@ final class GraphicsSettings {
             config.screenFilter = integer(text, "screen_filter", config.screenFilter);
             config.brightness = integer(text, "brightness", config.brightness);
             config.oledScreen = integer(text, "oled_screen", config.oledScreen);
-            config.bloom = bool(text, "bloom", config.bloom);
             config.fog = bool(text, "fog", config.fog);
             config.antiAliasing = integer(text, "anti_aliasing", config.antiAliasing);
             config.hdr = bool(text, "hdr", config.hdr);
@@ -109,9 +105,6 @@ final class GraphicsSettings {
                 // Earlier Android defaults showed a narrow centred picture on modern 20:9/21:9 phones. Preserve
                 // standard 16:9 as a choice, but migrate the old default to the edge-to-edge ultrawide presentation.
                 config.aspectRatio = 1;
-                // A low-resolution post-process was making whole levels look out of focus on both Android backends.
-                // Leave its visual change opt-in rather than hiding the base image behind it after an update.
-                config.bloom = false;
             }
         } catch (Exception ignored) {
             // The native host also uses conservative defaults when a settings file cannot be parsed.
@@ -125,6 +118,9 @@ final class GraphicsSettings {
         config.normalize();
         File file = new File(directory, FILE_NAME);
         String text = file.isFile() ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "";
+        // Old files may carry this experimental switch. The native renderer no longer consumes it, and saving from the
+        // launcher removes it rather than leaving a misleading unsupported setting behind.
+        text = removeKey(text, "bloom");
         LinkedHashMap<String, String> values = new LinkedHashMap<>();
         // Keep native migration in sync with the launcher: v4 is the full-resolution, no-auto-blur default.
         values.put("defaults", Integer.toString(DEFAULTS_VERSION));
@@ -136,7 +132,6 @@ final class GraphicsSettings {
         values.put("screen_filter", Integer.toString(config.screenFilter));
         values.put("brightness", Integer.toString(config.brightness));
         values.put("oled_screen", Integer.toString(config.oledScreen));
-        values.put("bloom", Boolean.toString(config.bloom));
         values.put("fog", Boolean.toString(config.fog));
         values.put("anti_aliasing", Integer.toString(config.antiAliasing));
         values.put("hdr", Boolean.toString(config.hdr));
@@ -166,6 +161,11 @@ final class GraphicsSettings {
         if (matcher.find()) return matcher.replaceFirst("$1" + Matcher.quoteReplacement(value) + "$3");
         String separator = source.isEmpty() || source.endsWith("\n") ? "" : "\n";
         return source + separator + key + " = " + value + "\n";
+    }
+
+    private static String removeKey(String source, String key) {
+        Pattern pattern = Pattern.compile("(?m)^[\\t ]*" + Pattern.quote(key) + "[\\t ]*=[^\\r\\n]*(?:\\r?\\n|$)");
+        return pattern.matcher(source).replaceAll("");
     }
 
     private static int integer(String text, String key, int fallback) {

@@ -269,7 +269,7 @@ enum RowId { kRenderResolution, kMaxFps, kVsync, kFpsCounter, kAniso, kReloadBlu
              kScreenFilter, kGyroInvertX, kGyroInvertY, kUnlockLevels, kUnlockBlackOps, kBrightness, kSkipRevsub, kSkipShadow,
              kGyroVertical, kGyroAxis, kGyroSteadiness, kGyroDriftFix, kOled,
 #ifdef MADAGASCAR_ANDROID
-             kBloom, kFog, kAntiAliasing, kHdr, kDynamicRes, kDynamicTarget, kDynamicMin,
+             kFog, kAntiAliasing, kHdr, kDynamicRes, kDynamicTarget, kDynamicMin,
              kDynamicMax, kDynamicHold
 #endif
 };
@@ -300,7 +300,6 @@ constexpr Row kGraphicsRows[] = {
     {Kind::Value, kAniso, "ANISOTROPIC FILTERING"},
 #ifdef MADAGASCAR_ANDROID
     {Kind::Value, kAntiAliasing, "ANTI-ALIASING"},
-    {Kind::Value, kBloom, "BLOOM"},
     {Kind::Value, kFog, "FOG"},
     {Kind::Value, kHdr, "HDR TONE MAPPING"},
 #endif
@@ -378,7 +377,6 @@ bool* ToggleFlag(Settings& s, int id) {
         case kVsync: return &s.vsync;
         case kFpsCounter: return &o.fps_counter;
 #ifdef MADAGASCAR_ANDROID
-        case kBloom: return &o.bloom;
         case kFog: return &o.fog;
         case kHdr: return &o.hdr;
         case kDynamicRes: return &o.dynamic_resolution;

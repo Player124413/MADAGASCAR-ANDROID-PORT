@@ -311,8 +311,6 @@ public final class LauncherActivity extends Activity {
         Spinner antiAliasing = choice(new String[] {getString(R.string.graphics_aa_off), getString(R.string.graphics_aa_fxaa),
                 getString(R.string.graphics_aa_ssaa)}, config.antiAliasing);
         addSetting(form, R.string.graphics_anti_aliasing, antiAliasing);
-        Switch bloom = settingSwitch(config.bloom);
-        addSetting(form, R.string.graphics_bloom, bloom);
         Switch fog = settingSwitch(config.fog);
         addSetting(form, R.string.graphics_fog, fog);
         Switch hdr = settingSwitch(config.hdr);
@@ -341,7 +339,6 @@ public final class LauncherActivity extends Activity {
                     config.dynamicMaxPercent = GraphicsSettings.DYNAMIC_MAX[dynamicMax.getSelectedItemPosition()];
                     config.dynamicHold = GraphicsSettings.DYNAMIC_HOLD[recovery.getSelectedItemPosition()];
                     config.antiAliasing = antiAliasing.getSelectedItemPosition();
-                    config.bloom = bloom.isChecked();
                     config.fog = fog.isChecked();
                     config.hdr = hdr.isChecked();
                     try {

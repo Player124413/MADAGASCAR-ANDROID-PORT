@@ -114,7 +114,6 @@ const app::GameInfo app::kGame = {
                 {"screen_filter", nullptr, &game::Opt().screen_filter},
                 {"aspect_ratio", nullptr, &game::Opt().aspect_ratio},
 #ifdef MADAGASCAR_ANDROID
-                {"bloom", &game::Opt().bloom, nullptr},
                 {"fog", &game::Opt().fog, nullptr},
                 {"anti_aliasing", nullptr, &game::Opt().anti_aliasing},
                 {"hdr", &game::Opt().hdr, nullptr},

@@ -127,9 +127,9 @@ namespace {
 
 const char* kModes[] = {"fullscreen", "borderless", "windowed"};
 // Bump when first-run settings change. Version 6 makes the Android-wide 21:9 mode edge-to-edge by default; standard
-// 16:9 remains available in the launcher for players who explicitly prefer it. Version 7 keeps the low-resolution
-// glow composite opt-in until its post-process chain is visually verified on Android.
-constexpr int kDefaults = 7;
+// 16:9 remains available in the launcher for players who explicitly prefer it. Version 8 removes the unstable
+// low-resolution glow composite so the base game image is the only Android presentation path.
+constexpr int kDefaults = 8;
 
 std::filesystem::path File() { return ExeDir() / kGame.settings; }
 
@@ -199,7 +199,6 @@ void Load() {
     int64_t defaults = t["defaults"].value_or(int64_t(0));
     bool migrate_sharp_defaults = defaults < 4;
     bool migrate_aspect = defaults < kDefaults;
-    bool migrate_postprocess = defaults < 7;
     if (migrate_sharp_defaults) PhoneFrameDefaults(s);
     for (const Option& o : kGame.options) {
         if (o.flag) *o.flag = t[o.key].value_or(*o.flag);
@@ -216,12 +215,6 @@ void Load() {
         // v4 used 0 for display stretch and 1 for original 4:3. Neither is player-facing now: first normalize to a
         // supported wide projection, then v6 moves existing Android installs to the edge-to-edge ultrawide default.
         game::Opt().aspect_ratio = 1;
-    }
-    if (migrate_postprocess) {
-        // The v6 glow default composited an undersized render target over the full game image. On affected Android
-        // render paths this is a full-frame soft focus, not a subtle highlight. Preserve an explicitly re-enabled
-        // effect on v7 and newer installs, but show a sharp base frame after this update.
-        game::Opt().bloom = false;
     }
 }
 
@@ -279,7 +272,7 @@ float RenderScale(uint32_t guest_height) {
 
 RenderScaleFactors RenderScaleFactorsFor(uint32_t, uint32_t guest_height) {
     // Keep every game target on one scale. Scaling the Xbox 4:3 backbuffer independently across an ultrawide panel
-    // made 100% cost 67% more pixels, and multiplied the cost of bloom/shadow/off-screen passes at 67% and 75% too.
+    // made 100% cost 67% more pixels, and multiplied the cost of shadow/off-screen passes at 67% and 75% too.
     // The final presenter is point/nearest sampled, so this performance-safe scale remains crisp rather than adding
     // the host blur that prompted the earlier experiment.
     const float scale = RenderScale(guest_height);

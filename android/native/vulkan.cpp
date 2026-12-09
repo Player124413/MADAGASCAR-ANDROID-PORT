@@ -2808,9 +2808,9 @@ void VulkanBackend::BuildPipelineKey(const State& s, const Assembled& a, const D
     KeyRasterizer(s, a, k);
 }
 
-// the glow's last step: a render target at most half the frame's width added (blend ONE onto the frame) over a
-// full size target. BLOOM off skips it, the glow passes before it then go unseen. A composite done any other way
-// (one pass mixing both, alpha blended) is left alone, so the frame never goes black for it
+// An undersized colour target additively composited over the full game frame is the unstable Android glow path. On
+// affected levels it is a soft-focus copy of the whole world rather than isolated highlights, so omit precisely that
+// signature. A composite done any other way (one pass mixing both, alpha blended) is left alone.
 bool VulkanBackend::GlowComposite(const State& s, const DrawTextures& stages) const {
     constexpr uint32_t kBlendOne = 1;
     if (!draw_rt_ || draw_rt_->gw < guest_w_ || !SimpleState(s, kMBlendEnable) || SimpleState(s, kMDestBlend) != kBlendOne)
@@ -2821,8 +2821,8 @@ bool VulkanBackend::GlowComposite(const State& s, const DrawTextures& stages) co
         static std::set<uint64_t> seen;
         uint64_t kind = uint64_t(stages.gw[i]) << 32 | SimpleState(s, kMSrcBlend) << 16 | draw_rt_->gw;
         if (seen.size() < 16 && seen.insert(kind).second)
-            LOGR("vulkan: bloom off skips %u wide onto %u wide, src blend %u", stages.gw[i], draw_rt_->gw,
-                 SimpleState(s, kMSrcBlend));
+            LOGR("vulkan: skips undersized additive post-process %u wide onto %u wide, src blend %u", stages.gw[i],
+                 draw_rt_->gw, SimpleState(s, kMSrcBlend));
         return true;
     }
     return false;
@@ -2849,7 +2849,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 
     DrawTextures stages;
     if (!BindStageTextures(s, stages) || !draw_rt_ && !draw_ds_) return;
-    if (!game::Opt().bloom && GlowComposite(s, stages)) return;
+    if (GlowComposite(s, stages)) return;
     PixelKey pk = MakePixelKey(s, stages.info);
     sh.pkey = Hash(&pk, sizeof(pk));
     EnsurePixelShader(pk, sh);
