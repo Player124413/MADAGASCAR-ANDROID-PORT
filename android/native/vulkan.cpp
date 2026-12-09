@@ -2808,21 +2808,21 @@ void VulkanBackend::BuildPipelineKey(const State& s, const Assembled& a, const D
     KeyRasterizer(s, a, k);
 }
 
-// An undersized colour target additively composited over the full game frame is the unstable Android glow path. On
-// affected levels it is a soft-focus copy of the whole world rather than isolated highlights, so omit precisely that
-// signature. A composite done any other way (one pass mixing both, alpha blended) is left alone.
+// Menu fades use the same low-resolution target chain as the former glow path. On Android it turns into a soft-focus
+// copy of the whole scene behind otherwise-sharp text. A full-frame destination must never composite a source at half
+// (or less) of its guest width: omit that low-resolution post-process regardless of its blend factors. Smaller targets
+// used for minimaps, UI pieces or reflections are not full-frame destinations and are therefore left alone.
 bool VulkanBackend::GlowComposite(const State& s, const DrawTextures& stages) const {
-    constexpr uint32_t kBlendOne = 1;
-    if (!draw_rt_ || draw_rt_->gw < guest_w_ || !SimpleState(s, kMBlendEnable) || SimpleState(s, kMDestBlend) != kBlendOne)
-        return false;
+    if (!draw_rt_ || draw_rt_->gw < guest_w_) return false;
     for (int i = 0; i < 4; i++) {
         if (!stages.gw[i] || stages.gw[i] * 2 > draw_rt_->gw) continue;
-        // each kind once in the log, to tell what it took
+        // Each kind once in the log, to prove that a menu/full-frame post-process, not a level draw, was omitted.
         static std::set<uint64_t> seen;
-        uint64_t kind = uint64_t(stages.gw[i]) << 32 | SimpleState(s, kMSrcBlend) << 16 | draw_rt_->gw;
+        uint64_t kind = uint64_t(stages.gw[i]) << 48 | uint64_t(SimpleState(s, kMSrcBlend)) << 32 |
+                        uint64_t(SimpleState(s, kMDestBlend)) << 16 | draw_rt_->gw;
         if (seen.size() < 16 && seen.insert(kind).second)
-            LOGR("vulkan: skips undersized additive post-process %u wide onto %u wide, src blend %u", stages.gw[i],
-                 draw_rt_->gw, SimpleState(s, kMSrcBlend));
+            LOGR("vulkan: skips undersized full-frame post-process %u wide onto %u wide, blends %u/%u", stages.gw[i],
+                 draw_rt_->gw, SimpleState(s, kMSrcBlend), SimpleState(s, kMDestBlend));
         return true;
     }
     return false;
