@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -169,11 +170,22 @@ const char* GlError(GLenum e) {
     }
 }
 
-// errors are logged with where they were seen, the first few of each place only
-#define GL_CHECK(where)                                                       \
-    do {                                                                      \
-        for (GLenum e_; (e_ = glGetError()) != GL_NO_ERROR;)                  \
-            LOG_FIRST(8, "gles: %s at %s (0x%04X)", GlError(e_), where, e_);  \
+// Report GL failures from the release APK too. LOG_FIRST writes at Info level, which release logs intentionally omit;
+// that hid the only evidence when a driver rejected a framebuffer, sampler or copy and the visible game result became
+// black/missing geometry. Eight reports per call site keep a broken draw loop from producing an unbounded log.
+#define LOG_FIRST_REPORT(n, ...)                                                    \
+    do {                                                                             \
+        static std::atomic<unsigned> reports_{};                                     \
+        if (reports_.fetch_add(1, std::memory_order_relaxed) < (n))                  \
+            LOGR(__VA_ARGS__);                                                       \
+    } while (0)
+
+#define GL_CHECK(where)                                                              \
+    do {                                                                             \
+        static std::atomic<unsigned> errors_{};                                      \
+        for (GLenum e_; (e_ = glGetError()) != GL_NO_ERROR;)                         \
+            if (errors_.fetch_add(1, std::memory_order_relaxed) < 8)                 \
+                LOGR("gles: %s at %s (0x%04X)", GlError(e_), where, e_);            \
     } while (0)
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -678,7 +690,7 @@ void GlesBackend::Sync(uint32_t data, uint32_t) {
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, 0, 0);
     bool read_ok = true;
     for (GLenum e; (e = glGetError()) != GL_NO_ERROR;) {
-        LOG_FIRST(8, "gles: %s at render-target read-back (0x%04X)", GlError(e), e);
+        LOG_FIRST_REPORT(8, "gles: %s at render-target read-back (0x%04X)", GlError(e), e);
         read_ok = false;
     }
     bound_fbo_ = ~0u;
@@ -820,7 +832,7 @@ bool GlesBackend::BindFramebuffer(GlTarget* rt, GlTarget* ds) {
         glReadBuffer(buf);
         const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
         if (status != GL_FRAMEBUFFER_COMPLETE) {
-            LOG_FIRST(8, "gles: framebuffer incomplete (0x%04X)", status);
+            LOG_FIRST_REPORT(8, "gles: framebuffer incomplete (0x%04X)", status);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(1, &fbo);
             bound_fbo_ = ~0u;
@@ -873,7 +885,7 @@ bool GlesBackend::UploadTarget(GlTarget& t, const TextureDesc& d) {
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(t.w), GLsizei(t.h), GL_RGBA, GL_UNSIGNED_BYTE, staging_.data());
     bool ok = true;
     for (GLenum e; (e = glGetError()) != GL_NO_ERROR;) {
-        LOG_FIRST(8, "gles: %s at CPU target upload (0x%04X)", GlError(e), e);
+        LOG_FIRST_REPORT(8, "gles: %s at CPU target upload (0x%04X)", GlError(e), e);
         ok = false;
     }
     return ok;
@@ -910,7 +922,7 @@ bool GlesBackend::DepthCopy(const State& s) {
     }
     bool ok = true;
     for (GLenum e; (e = glGetError()) != GL_NO_ERROR;) {
-        LOG_FIRST(8, "gles: %s at depth copy (0x%04X)", GlError(e), e);
+        LOG_FIRST_REPORT(8, "gles: %s at depth copy (0x%04X)", GlError(e), e);
         ok = false;
     }
     if (ok) dst.drawn = true;
@@ -1091,7 +1103,7 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
             glCopyImageSubData(t.tex, GL_TEXTURE_2D, 0, 0, 0, 0, t.feedback, GL_TEXTURE_2D, 0, 0, 0, 0,
                                GLsizei(t.w), GLsizei(t.h), 1);
             if (glGetError() != GL_NO_ERROR) {
-                LOG_FIRST(8, "gles: feedback copy %ux%u failed; using a dummy", t.w, t.h);
+                LOG_FIRST_REPORT(8, "gles: feedback copy %ux%u failed; using a dummy", t.w, t.h);
                 return false;
             }
             stages.tex[stage] = t.feedback;
@@ -1163,8 +1175,8 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
             glTexParameteri(tx.target, GL_TEXTURE_SWIZZLE_B, GL_RED);
         }
         if (glGetError() != GL_NO_ERROR) {
-            LOG_FIRST(8, "gles: texture storage %ux%ux%u, %u levels, format 0x%04X failed", tx.pad_w, tx.pad_h, d.depth,
-                      tx.levels, tx.internal);
+            LOG_FIRST_REPORT(8, "gles: texture storage %ux%ux%u, %u levels, format 0x%04X failed", tx.pad_w, tx.pad_h,
+                             d.depth, tx.levels, tx.internal);
             glDeleteTextures(1, &tx.tex);
             textures_.erase(key);
             return false;
