@@ -27,7 +27,9 @@ struct Options {
     uint32_t screen_filter = 0;
 #ifdef MADAGASCAR_ANDROID
     // Android renderer options; kept out of the Switch UI unless that host grows the same render passes.
-    bool bloom = true;
+    // A low-resolution glow composite must remain opt-in until it is visually verified on each backend. The original
+    // game frame stays sharp by default; players can still enable bloom in the launcher after testing it.
+    bool bloom = false;
     bool fog = true;
     uint32_t anti_aliasing = 0;  // 0 off, 1 FXAA, 2 2x SSAA
     bool hdr = false;

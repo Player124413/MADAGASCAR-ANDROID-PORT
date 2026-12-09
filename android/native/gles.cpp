@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "app/app.h"
+#include "common/options.h"
 #include "core/log.h"
 #include "host.h"
 #include "dxgiformat.h"
@@ -222,6 +223,7 @@ struct DrawTextures {
     GLenum target[4] = {GL_TEXTURE_2D, GL_TEXTURE_2D, GL_TEXTURE_2D, GL_TEXTURE_2D};
     GLuint tex[4] = {};
     bool unfilterable[4] = {};
+    uint32_t gw[4] = {};  // guest width for a colour render target; zero for an ordinary texture/depth
 };
 
 uint32_t GuestPitch(uint32_t width) { return (width * 4 + 63) & ~63u; }
@@ -357,6 +359,7 @@ private:
     bool BindTexture(const State& s, int stage, DrawTextures& stages);
     void UploadTexture(GlTex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* guest, const uint32_t* palette);
     GLuint Sampler(const State& s, int stage, const DrawTextures& stages);
+    bool GlowComposite(const State& s, const DrawTextures& stages) const;
     void ApplyState(const State& s, const Assembled& a, bool has_rt, bool has_ds);
     void SetScissor(bool on);
 
@@ -1114,8 +1117,12 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
         } else {
             stages.tex[stage] = t.tex;
         }
-        if (fi.depth) info.shadow = ShadowDepthKind(d.format);
-        else info.flags |= kTexTarget;
+        if (fi.depth) {
+            info.shadow = ShadowDepthKind(d.format);
+        } else {
+            info.flags |= kTexTarget;
+            stages.gw[stage] = t.gw;
+        }
         return true;
     }
     if (fi.host == Host::None || fi.depth) return false;
@@ -1334,6 +1341,24 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
     if (s.rs[kRsFillMode] == kFillWireframe) LOG_FIRST(1, "gles: wireframe is drawn solid (ES has no polygon mode)");
 }
 
+// The game's glow is a low-resolution colour target additively composited over the full game frame. Do not let it
+// become an unconditional soft-focus effect: the same `bloom` option already controls this path in Vulkan, and GLES
+// must make the identical decision. Ordinary smaller targets (minimaps, UI, reflections) do not satisfy the full-frame
+// destination and additive-blend signature, so they are never filtered out.
+bool GlesBackend::GlowComposite(const State& s, const DrawTextures& stages) const {
+    constexpr uint32_t kBlendOne = 1;
+    if (!bound_rt_ || bound_rt_->gw < guest_w_ || !SimpleState(s, kMBlendEnable) ||
+        SimpleState(s, kMDestBlend) != kBlendOne)
+        return false;
+    for (int i = 0; i < 4; i++) {
+        if (!stages.gw[i] || stages.gw[i] * 2 > bound_rt_->gw) continue;
+        LOG_FIRST_REPORT(16, "gles: bloom off skips %u wide onto %u wide, src blend %u", stages.gw[i], bound_rt_->gw,
+                         SimpleState(s, kMSrcBlend));
+        return true;
+    }
+    return false;
+}
+
 void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     if (!MakeCurrent()) return;
     PerfTimer draw_timer(perf_.draw_ms);
@@ -1375,6 +1400,7 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
         PerfTimer bind_timer(perf_.bind_ms);
         for (int i = 0; i < 4; i++) BindTexture(s, i, stages);
     }
+    if (!game::Opt().bloom && GlowComposite(s, stages)) return;
     PixelKey pk = MakePixelKey(s, stages.info);
     pk.quad = sh.quad;
     sh.pkey = Hash(&pk, sizeof(pk));

@@ -16,9 +16,9 @@ import java.util.regex.Pattern;
 /** Launcher-side editor for the graphics keys read by android/native/main.cpp and game_info.cpp. */
 final class GraphicsSettings {
     static final String FILE_NAME = "madagascar.toml";
-    // Must match android/native/main.cpp. Version 6 migrates the Android default to edge-to-edge ultrawide; the
-    // launcher still exposes standard 16:9 as an explicit player choice.
-    private static final int DEFAULTS_VERSION = 6;
+    // Must match android/native/main.cpp. Version 7 makes the low-resolution glow pass opt-in: it can blur the full
+    // frame on a renderer that has not yet proven that its post-process target chain is exact.
+    private static final int DEFAULTS_VERSION = 7;
 
     static final int[] RENDER_SCALES = {50, 67, 75, 85, 100};
     // 0 is the persisted/native unlimited value. The game keeps its original 30 Hz simulation at every high
@@ -41,7 +41,8 @@ final class GraphicsSettings {
         int screenFilter;
         int brightness = 5;
         int oledScreen;
-        boolean bloom = true;
+        // Keep the unmodified game image sharp by default. Bloom remains a player-controlled opt-in effect.
+        boolean bloom;
         boolean fog = true;
         int antiAliasing;
         boolean hdr;
@@ -108,6 +109,9 @@ final class GraphicsSettings {
                 // Earlier Android defaults showed a narrow centred picture on modern 20:9/21:9 phones. Preserve
                 // standard 16:9 as a choice, but migrate the old default to the edge-to-edge ultrawide presentation.
                 config.aspectRatio = 1;
+                // A low-resolution post-process was making whole levels look out of focus on both Android backends.
+                // Leave its visual change opt-in rather than hiding the base image behind it after an update.
+                config.bloom = false;
             }
         } catch (Exception ignored) {
             // The native host also uses conservative defaults when a settings file cannot be parsed.
