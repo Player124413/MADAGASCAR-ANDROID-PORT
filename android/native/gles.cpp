@@ -1318,7 +1318,11 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
         glDisable(GL_POLYGON_OFFSET_FILL);
     }
 
-    // culling: Vulkan's front face, seen mirrored (the rows are stored top first, GL counts them from the bottom)
+    // Culling is defined after the viewport transform. The vertex shader flips Y so GL's framebuffer coordinates are
+    // exactly the console's x-right/y-down coordinates (row zero is the picture's top in this backend). Its winding is
+    // therefore NOT mirrored here: D3DCULL_CW discards clockwise polygons and leaves counter-clockwise ones front,
+    // exactly like Vulkan's negative-height viewport path. Reversing this culled Madagascar's bright logo faces and
+    // one-sided level floors, leaving their dark backs or the clear colour visible.
     const uint32_t cull = s.rs[kRsCullMode];
     if (cull != 0 && a.topology == Topology::Triangles) {
         glEnable(GL_CULL_FACE);
@@ -1326,7 +1330,7 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
     } else {
         glDisable(GL_CULL_FACE);
     }
-    glFrontFace(cull == kCullCw ? GL_CW : GL_CCW);
+    glFrontFace(cull == kCullCw ? GL_CCW : GL_CW);
     if (s.rs[kRsFillMode] == kFillWireframe) LOG_FIRST(1, "gles: wireframe is drawn solid (ES has no polygon mode)");
 }
 
