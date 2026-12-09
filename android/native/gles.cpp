@@ -1328,9 +1328,11 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
     // exactly the console's x-right/y-down coordinates (row zero is the picture's top in this backend). Its winding is
     // therefore NOT mirrored here: D3DCULL_CW discards clockwise polygons and leaves counter-clockwise ones front,
     // exactly like Vulkan's negative-height viewport path. Reversing this culled Madagascar's bright logo faces and
-    // one-sided level floors, leaving their dark backs or the clear colour visible.
+    // one-sided level floors, leaving their dark backs or the clear colour visible. XYZRHW menu geometry is already in
+    // screen coordinates; it must be two-sided because the prior 3D cull state can otherwise discard alternating
+    // parts of its horizontal bars after the GLES coordinate conversion.
     const uint32_t cull = s.rs[kRsCullMode];
-    if (cull != 0 && a.topology == Topology::Triangles) {
+    if (cull != 0 && a.topology == Topology::Triangles && !a.pretransformed) {
         glEnable(GL_CULL_FACE);
         glCullFace(GL_BACK);
     } else {
@@ -1340,16 +1342,19 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
     if (s.rs[kRsFillMode] == kFillWireframe) LOG_FIRST(1, "gles: wireframe is drawn solid (ES has no polygon mode)");
 }
 
-// Menu fades use the same low-resolution target chain as the former glow path. On Android it turns into a soft-focus
-// copy of the whole scene behind otherwise-sharp text. A full-frame destination must never composite a source at half
-// (or less) of its guest width: omit that low-resolution post-process regardless of its blend factors. Smaller targets
-// used for minimaps, UI pieces or reflections are not full-frame destinations and are therefore left alone.
+// An undersized colour target additively composited over the full game frame is the unstable Android glow path: on
+// affected levels it turns into a soft-focus copy of the whole world. Omit precisely that signature on GLES, matching
+// Vulkan. Ordinary smaller targets (minimaps, UI, reflections) do not satisfy the full-frame destination and additive
+// blend signature, so they are never filtered out.
 bool GlesBackend::GlowComposite(const State& s, const DrawTextures& stages) const {
-    if (!bound_rt_ || bound_rt_->gw < guest_w_) return false;
+    constexpr uint32_t kBlendOne = 1;
+    if (!bound_rt_ || bound_rt_->gw < guest_w_ || !SimpleState(s, kMBlendEnable) ||
+        SimpleState(s, kMDestBlend) != kBlendOne)
+        return false;
     for (int i = 0; i < 4; i++) {
         if (!stages.gw[i] || stages.gw[i] * 2 > bound_rt_->gw) continue;
-        LOG_FIRST_REPORT(16, "gles: skips undersized full-frame post-process %u wide onto %u wide, blends %u/%u",
-                         stages.gw[i], bound_rt_->gw, SimpleState(s, kMSrcBlend), SimpleState(s, kMDestBlend));
+        LOG_FIRST_REPORT(16, "gles: skips undersized additive post-process %u wide onto %u wide, src blend %u",
+                         stages.gw[i], bound_rt_->gw, SimpleState(s, kMSrcBlend));
         return true;
     }
     return false;
