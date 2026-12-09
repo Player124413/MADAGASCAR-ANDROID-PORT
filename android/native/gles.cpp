@@ -58,12 +58,10 @@ constexpr size_t kUniformRegion = 16u << 20;     // per frame: constants
 constexpr float kDepthFar = 1;                   // conventional GLES depth
 constexpr GLenum kDepthFormat = GL_DEPTH32F_STENCIL8;
 
-// GL_EXT_clip_control, GL_EXT_buffer_storage, GL_EXT_texture_norm16 and the S3TC formats by value: not every NDK header
-// names them
+// GL_EXT_clip_control, GL_EXT_buffer_storage and GL_EXT_texture_norm16 by value: not every NDK header names them.
 constexpr GLenum kLowerLeft = 0x8CA1, kZeroToOne = 0x935F;
 constexpr GLbitfield kMapPersistent = 0x0040, kMapCoherent = 0x0080;
 constexpr GLenum kR16 = 0x822A;
-constexpr GLenum kDxt1 = 0x83F1, kDxt3 = 0x83F2, kDxt5 = 0x83F3;
 constexpr GLenum kMaxAnisotropy = 0x84FE, kMaxAnisotropyLimit = 0x84FF;
 using ClipControlFn = void(GL_APIENTRYP)(GLenum origin, GLenum depth);
 using BufferStorageFn = void(GL_APIENTRYP)(GLenum target, GLsizeiptr size, const void* data, GLbitfield flags);
@@ -592,8 +590,8 @@ bool GlesBackend::Init(uint32_t width, uint32_t height) {
     auto storage = HasExtension("GL_EXT_buffer_storage")
                        ? reinterpret_cast<BufferStorageFn>(eglGetProcAddress("glBufferStorageEXT"))
                        : nullptr;
-    LOGI("gles: clip control %s, BC textures %s, norm16 %s, float linear %s, anisotropy %.0f, buffer storage %s",
-         clip_control_ ? "yes" : "no", s3tc_ ? "native" : "decoded on the CPU", norm16_ ? "yes" : "no",
+    LOGI("gles: clip control %s, BC extension %s (CPU decode), norm16 %s, float linear %s, anisotropy %.0f, buffer storage %s",
+         clip_control_ ? "yes" : "no", s3tc_ ? "advertised" : "absent", norm16_ ? "yes" : "no",
          float_linear_ ? "yes" : "no", anisotropic_ ? max_anisotropy_ : 0.0f, storage ? "yes" : "no");
 
     vertices_.Init(GL_ARRAY_BUFFER, kVertexRegion, 16, storage);
@@ -1119,13 +1117,17 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
         tx = GlTex{};
         tx.d = d;
         tx.target = stages.target[stage];
-        tx.decode_bc = IsBc(fi.host) && !s3tc_;
-        tx.compressed = IsBc(fi.host) && s3tc_;
+        // Several Android drivers advertise S3TC yet return corrupt/near-black Xbox DXT surfaces through their
+        // extension path. Madagascar's title logo is a particularly visible example. Decode BC1/2/3 once on the CPU
+        // and upload ordinary RGBA8 everywhere: it is deterministic across Adreno/Mali/PowerVR and cached until the
+        // guest actually changes the texture, so it does not add per-frame work.
+        tx.decode_bc = IsBc(fi.host);
+        tx.compressed = false;
         bool swizzle = false;
         switch (fi.host) {
-            case Host::BC1: tx.internal = tx.decode_bc ? GL_RGBA8 : kDxt1; swizzle = tx.decode_bc; break;
-            case Host::BC2: tx.internal = tx.decode_bc ? GL_RGBA8 : kDxt3; swizzle = tx.decode_bc; break;
-            case Host::BC3: tx.internal = tx.decode_bc ? GL_RGBA8 : kDxt5; swizzle = tx.decode_bc; break;
+            case Host::BC1: tx.internal = GL_RGBA8; swizzle = true; break;
+            case Host::BC2: tx.internal = GL_RGBA8; swizzle = true; break;
+            case Host::BC3: tx.internal = GL_RGBA8; swizzle = true; break;
             case Host::R32F: tx.internal = GL_R32F; tx.unfilterable = !float_linear_; break;
             case Host::R16Unorm:
                 tx.internal = norm16_ ? kR16 : GL_R32F;
