@@ -1328,11 +1328,9 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
     // exactly the console's x-right/y-down coordinates (row zero is the picture's top in this backend). Its winding is
     // therefore NOT mirrored here: D3DCULL_CW discards clockwise polygons and leaves counter-clockwise ones front,
     // exactly like Vulkan's negative-height viewport path. Reversing this culled Madagascar's bright logo faces and
-    // one-sided level floors, leaving their dark backs or the clear colour visible. XYZRHW menu geometry is already in
-    // screen coordinates; it must be two-sided because the prior 3D cull state can otherwise discard alternating
-    // parts of its horizontal bars after the GLES coordinate conversion.
+    // one-sided level floors, leaving their dark backs or the clear colour visible.
     const uint32_t cull = s.rs[kRsCullMode];
-    if (cull != 0 && a.topology == Topology::Triangles && !a.pretransformed) {
+    if (cull != 0 && a.topology == Topology::Triangles) {
         glEnable(GL_CULL_FACE);
         glCullFace(GL_BACK);
     } else {
