@@ -1306,9 +1306,8 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     const GLenum mode = a.topology == Topology::Points ? GL_POINTS
                         : a.topology == Topology::Lines ? (a.strip ? GL_LINE_STRIP : GL_LINES)
                                                         : (a.strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES);
-    // The Xbox point primitive covers a console pixel. GLES's raster point is the closest portable equivalent; scale
-    // it with the render target so particles remain visible at 67%, 75% and 100% internal resolution.
-    if (a.topology == Topology::Points) glPointSize(std::max(1.0f, 0.5f * (sx_ + sy_)));
+    // GLES raster points are emitted by the vertex shader's gl_PointSize path. Unlike desktop GL, GLES exposes no
+    // glPointSize state setter, so keep the primitive rather than dropping all point-list particles/effects.
     if (a.index_count) {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_.buffer());
         glDrawElementsBaseVertex(mode, GLsizei(a.index_count), a.index16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
