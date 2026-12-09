@@ -5,8 +5,8 @@
 //   - every shader flips clip y, so a render target holds its rows top first like the console's and Vulkan's: viewport,
 //     scissor and copy rectangles are the console's rows as they are, texture coordinates need nothing, and only Present
 //     flips (the window's rows start at the bottom). Triangle winding is seen mirrored, so the front face is swapped.
-//   - depth uses the console's conventional 0..1 ordering. With GL_EXT_clip_control the shaders write that range
-//     directly; without it SPIRV-Cross maps it to GL's -1..1 clip range before rasterization.
+//   - depth uses the console's conventional 0..1 ordering. Shaders always map it to GLES's core -1..1 clip range
+//     before rasterization; this avoids making image correctness depend on an optional driver extension.
 //   - guest textures in BGRA are uploaded as RGBA with the red and blue channels swizzled back when sampled.
 #if defined(__ANDROID__)
 
@@ -59,12 +59,10 @@ constexpr size_t kUniformRegion = 16u << 20;     // per frame: constants
 constexpr float kDepthFar = 1;                   // conventional GLES depth
 constexpr GLenum kDepthFormat = GL_DEPTH32F_STENCIL8;
 
-// GL_EXT_clip_control, GL_EXT_buffer_storage and GL_EXT_texture_norm16 by value: not every NDK header names them.
-constexpr GLenum kLowerLeft = 0x8CA1, kZeroToOne = 0x935F;
+// GL_EXT_buffer_storage and GL_EXT_texture_norm16 by value: not every NDK header names them.
 constexpr GLbitfield kMapPersistent = 0x0040, kMapCoherent = 0x0080;
 constexpr GLenum kR16 = 0x822A;
 constexpr GLenum kMaxAnisotropy = 0x84FE, kMaxAnisotropyLimit = 0x84FF;
-using ClipControlFn = void(GL_APIENTRYP)(GLenum origin, GLenum depth);
 using BufferStorageFn = void(GL_APIENTRYP)(GLenum target, GLsizeiptr size, const void* data, GLbitfield flags);
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -377,8 +375,7 @@ private:
 
     // capabilities
     std::string extensions_;
-    bool clip_control_ = false, s3tc_ = false, norm16_ = false, float_linear_ = false, anisotropic_ = false,
-         noperspective_ = false, ui_ = false;
+    bool s3tc_ = false, norm16_ = false, float_linear_ = false, anisotropic_ = false, ui_ = false;
     float max_anisotropy_ = 1;
     GLint ubo_align_ = 256;
 
@@ -592,35 +589,25 @@ bool GlesBackend::Init(uint32_t width, uint32_t height) {
         extensions_ += reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, GLuint(i)));
         extensions_ += ' ';
     }
-    // Snapdragon 6 Gen 1 phones, including the HONOR ALI-NX1, use Adreno 710. Its system GLES driver advertises
-    // optional clip-control and noperspective paths, yet visual-corruption reports exist for this family. Neither is
-    // required here: SPIRV-Cross has a standards-compliant depth-range fallback, and the only noperspective varying
-    // is a screen quad whose vertices all have the same w. Prefer those deterministic paths on this driver rather
-    // than trusting an optional extension for every game draw.
-    const bool adreno_710 = renderer && std::strstr(renderer, "Adreno (TM) 710");
-    auto clip = reinterpret_cast<ClipControlFn>(eglGetProcAddress("glClipControlEXT"));
-    const bool clip_advertised = HasExtension("GL_EXT_clip_control") && clip;
-    clip_control_ = clip_advertised && !adreno_710;
-    if (clip_control_) clip(kLowerLeft, kZeroToOne);
+    // Use one GLES-core coordinate and interpolation path on every GPU. GL_EXT_clip_control changes the clip-depth
+    // transform and GL_NV_shader_noperspective_interpolation changes generated shader declarations; neither is needed
+    // for the title. SPIRV-Cross performs the standard D3D-to-GLES depth mapping, while a screen quad has one w so
+    // perspective interpolation produces the same values. Removing the optional paths universally prevents a driver
+    // advert from selecting a materially different renderer on one phone than another.
     s3tc_ = HasExtension("GL_EXT_texture_compression_s3tc") ||
             (HasExtension("GL_EXT_texture_compression_dxt1") && HasExtension("GL_ANGLE_texture_compression_dxt3") &&
              HasExtension("GL_ANGLE_texture_compression_dxt5"));
     norm16_ = HasExtension("GL_EXT_texture_norm16");
     float_linear_ = HasExtension("GL_OES_texture_float_linear");
     anisotropic_ = HasExtension("GL_EXT_texture_filter_anisotropic");
-    const bool noperspective_advertised = HasExtension("GL_NV_shader_noperspective_interpolation");
-    noperspective_ = noperspective_advertised && !adreno_710;
     if (anisotropic_) glGetFloatv(kMaxAnisotropyLimit, &max_anisotropy_);
     glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &ubo_align_);
     auto storage = HasExtension("GL_EXT_buffer_storage")
                        ? reinterpret_cast<BufferStorageFn>(eglGetProcAddress("glBufferStorageEXT"))
                        : nullptr;
-    LOGR("gles: clip control %s%s; noperspective %s%s; BC extension %s (CPU decode); norm16 %s; float linear %s; "
-         "anisotropy %.0f; buffer storage %s", clip_control_ ? "on" : "off",
-         adreno_710 && clip_advertised ? " (Adreno 710 workaround)" : "", noperspective_ ? "on" : "off",
-         adreno_710 && noperspective_advertised ? " (Adreno 710 workaround)" : "", s3tc_ ? "advertised" : "absent",
-         norm16_ ? "yes" : "no", float_linear_ ? "yes" : "no", anisotropic_ ? max_anisotropy_ : 0.0f,
-         storage ? "yes" : "no");
+    LOGR("gles: core depth/interpolation path; BC extension %s (CPU decode); norm16 %s; float linear %s; "
+         "anisotropy %.0f; buffer storage %s", s3tc_ ? "advertised" : "absent", norm16_ ? "yes" : "no",
+         float_linear_ ? "yes" : "no", anisotropic_ ? max_anisotropy_ : 0.0f, storage ? "yes" : "no");
 
     vertices_.Init(GL_ARRAY_BUFFER, kVertexRegion, 16, storage);
     indices_.Init(GL_ELEMENT_ARRAY_BUFFER, kIndexRegion, 4, storage);
@@ -960,8 +947,9 @@ GLuint GlesBackend::Shader(const std::string& hlsl, spirv::Stage stage, uint64_t
     PerfTimer compile_timer(perf_.compile_ms);
     perf_.shaders++;
     gles::TranslateOptions o;
-    o.clip_control = clip_control_;
-    o.noperspective = noperspective_;
+    // Keep generated GLSL on the core ES path for every device; see Init().
+    o.clip_control = false;
+    o.noperspective = false;
     std::string glsl, err;
     GLuint sh = 0;
     if (!gles::HlslToGlsl(hlsl, stage, o, glsl, err)) {
