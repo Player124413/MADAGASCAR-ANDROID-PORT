@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -359,6 +360,7 @@ private:
     void UploadTexture(GlTex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* guest, const uint32_t* palette);
     GLuint Sampler(const State& s, int stage, const DrawTextures& stages);
     bool GlowComposite(const State& s, const DrawTextures& stages) const;
+    void TraceMenuQuad(const State& s, const Assembled& a, const DrawTextures& stages, bool skipped) const;
     void ApplyState(const State& s, const Assembled& a, bool has_rt, bool has_ds);
     void SetScissor(bool on);
 
@@ -1358,6 +1360,60 @@ bool GlesBackend::GlowComposite(const State& s, const DrawTextures& stages) cons
     return false;
 }
 
+// A precise, bounded report for the wide 2D quads that make menu row backgrounds. It records the actual input rectangle
+// and every state that can reject or erase it before rasterization. This is deliberately diagnostics-only: menu paths
+// must be observed on-device before changing blend, alpha-test, texture-combiner, or target-copy behavior again.
+void GlesBackend::TraceMenuQuad(const State& s, const Assembled& a, const DrawTextures& stages, bool skipped) const {
+    if (!bound_rt_ || !a.pretransformed || !(a.regs & 1) || a.vertex_count < 3) return;
+    const VertexElement& pos = a.elements[0];
+    if (pos.format != DXGI_FORMAT_R32G32B32A32_FLOAT || pos.buffer >= a.buffer_count) return;
+    const VertexBuffer& vertices = a.buffers[pos.buffer];
+    if (!vertices.src || vertices.stride < uint32_t(pos.offset) + 8) return;
+    const uint32_t count = std::min(a.vertex_count, vertices.bytes / vertices.stride);
+    if (count < 3) return;
+
+    float left = std::numeric_limits<float>::infinity(), top = left, right = -left, bottom = -left;
+    for (uint32_t i = 0; i < count; i++) {
+        float xy[2];
+        std::memcpy(xy, vertices.src + size_t(i) * vertices.stride + pos.offset, sizeof(xy));
+        if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) return;
+        left = std::min(left, xy[0]);
+        top = std::min(top, xy[1]);
+        right = std::max(right, xy[0]);
+        bottom = std::max(bottom, xy[1]);
+    }
+    const float width = right - left, height = bottom - top;
+    if (left < -1 || top < -1 || right > bound_rt_->gw + 1 || bottom > bound_rt_->gh + 1 ||
+        width < bound_rt_->gw * 0.35f || height < 8 || height > bound_rt_->gh * 0.25f)
+        return;
+
+    const int32_t l = int32_t(std::lround(left)), t = int32_t(std::lround(top));
+    const int32_t r = int32_t(std::lround(right)), b = int32_t(std::lround(bottom));
+    uint64_t key = Hash(&l, sizeof(l));
+    key = Hash(&t, sizeof(t), key);
+    key = Hash(&r, sizeof(r), key);
+    key = Hash(&b, sizeof(b), key);
+    for (int i = 0; i < 4; i++) key = Hash(&s.textures[size_t(i)], sizeof(uint32_t), key);
+    static std::unordered_map<uint64_t, bool> seen;
+    if (seen.size() >= 64 || !seen.emplace(key, true).second) return;
+
+    uint32_t tw[4] = {}, th[4] = {}, tf[4] = {};
+    for (int i = 0; i < 4; i++) {
+        TextureDesc d;
+        if (s.textures[size_t(i)] && Describe(s.textures[size_t(i)], d)) {
+            tw[i] = d.width;
+            th[i] = d.height;
+            tf[i] = d.format;
+        }
+    }
+    LOGR("gles-menu: rect %d,%d-%d,%d dst %ux%u skip %u blend %u %X/%X op %X write %X alpha %u %X/%u "
+         "z %u cull %X scissor %u,%u,%u,%u tex0 %ux%u f%X rt%u tex1 %ux%u f%X rt%u", l, t, r, b, bound_rt_->gw,
+         bound_rt_->gh, skipped, SimpleState(s, kMBlendEnable), SimpleState(s, kMSrcBlend), SimpleState(s, kMDestBlend),
+         SimpleState(s, kMBlendOp), SimpleState(s, kMColorWriteEnable), SimpleState(s, kMAlphaTestEnable),
+         SimpleState(s, kMAlphaFunc), SimpleState(s, kMAlphaRef), s.rs[kRsZEnable], s.rs[kRsCullMode], s.scissors[0],
+         s.scissors[1], s.scissors[2], s.scissors[3], tw[0], th[0], tf[0], stages.gw[0], tw[1], th[1], tf[1], stages.gw[1]);
+}
+
 void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     if (!MakeCurrent()) return;
     PerfTimer draw_timer(perf_.draw_ms);
@@ -1399,7 +1455,9 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
         PerfTimer bind_timer(perf_.bind_ms);
         for (int i = 0; i < 4; i++) BindTexture(s, i, stages);
     }
-    if (GlowComposite(s, stages)) return;
+    const bool skip_glow = GlowComposite(s, stages);
+    TraceMenuQuad(s, a, stages, skip_glow);
+    if (skip_glow) return;
     PixelKey pk = MakePixelKey(s, stages.info);
     pk.quad = sh.quad;
     sh.pkey = Hash(&pk, sizeof(pk));
