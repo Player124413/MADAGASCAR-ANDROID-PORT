@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -358,7 +359,7 @@ private:
     bool BindTexture(const State& s, int stage, DrawTextures& stages);
     void UploadTexture(GlTex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* guest, const uint32_t* palette);
     GLuint Sampler(const State& s, int stage, const DrawTextures& stages);
-    bool GlowComposite(const State& s, const DrawTextures& stages) const;
+    bool GlowComposite(const State& s, const Assembled& a, const DrawTextures& stages) const;
     void ApplyState(const State& s, const Assembled& a, bool has_rt, bool has_ds);
     void SetScissor(bool on);
 
@@ -1340,18 +1341,46 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
     if (s.rs[kRsFillMode] == kFillWireframe) LOG_FIRST(1, "gles: wireframe is drawn solid (ES has no polygon mode)");
 }
 
-// An undersized colour target additively composited over the full game frame is the unstable Android glow path: on
-// affected levels it turns into a soft-focus copy of the whole world. Omit precisely that signature on GLES, matching
-// Vulkan. Ordinary smaller targets (minimaps, UI, reflections) do not satisfy the full-frame destination and additive
-// blend signature, so they are never filtered out.
-bool GlesBackend::GlowComposite(const State& s, const DrawTextures& stages) const {
+// Only a full-screen XYZRHW draw can be the final low-resolution glow composite. Checking its destination and blend
+// factors alone was over-broad: a menu stripe may also sample an undersized target with additive blending, even though
+// it covers only one row. That must be submitted rather than classified as a post-process. Read the pretransformed
+// position stream directly; it is float4 XYZRHW in both the raw and converted assembler
+// paths, and the vertices in the assembled span are exactly the range this draw reads.
+bool CoversWholeTarget(const Assembled& a, uint32_t w, uint32_t h) {
+    if (!a.pretransformed || !(a.regs & 1) || a.vertex_count < 3) return false;
+    const VertexElement& pos = a.elements[0];
+    if (pos.format != DXGI_FORMAT_R32G32B32A32_FLOAT || pos.buffer >= a.buffer_count) return false;
+    const VertexBuffer& vertices = a.buffers[pos.buffer];
+    if (!vertices.src || vertices.stride < uint32_t(pos.offset) + 16) return false;
+    const uint32_t n = std::min(a.vertex_count, vertices.bytes / vertices.stride);
+    if (n < 3) return false;
+
+    float left = std::numeric_limits<float>::infinity(), top = left, right = -left, bottom = -left;
+    for (uint32_t i = 0; i < n; i++) {
+        float p[4];
+        std::memcpy(p, vertices.src + size_t(i) * vertices.stride + pos.offset, sizeof(p));
+        if (!std::isfinite(p[0]) || !std::isfinite(p[1])) return false;
+        left = std::min(left, p[0]);
+        top = std::min(top, p[1]);
+        right = std::max(right, p[0]);
+        bottom = std::max(bottom, p[1]);
+    }
+    // The game conventionally ends a full frame at width/height - 0.5; one console pixel admits that edge while
+    // remaining far tighter than any Load Game row.
+    constexpr float kFrameEdge = 1.0f;
+    return left <= kFrameEdge && top <= kFrameEdge && right >= float(w) - kFrameEdge && bottom >= float(h) - kFrameEdge;
+}
+
+// An undersized colour target additively composited over the whole game frame is the unstable Android glow path. Keep
+// it permanently disabled, but do not mistake a smaller menu target for glow: the geometry itself must cover the frame.
+bool GlesBackend::GlowComposite(const State& s, const Assembled& a, const DrawTextures& stages) const {
     constexpr uint32_t kBlendOne = 1;
-    if (!bound_rt_ || bound_rt_->gw < guest_w_ || !SimpleState(s, kMBlendEnable) ||
-        SimpleState(s, kMDestBlend) != kBlendOne)
+    if (!bound_rt_ || bound_rt_->gw < guest_w_ || bound_rt_->gh < guest_h_ || !SimpleState(s, kMBlendEnable) ||
+        SimpleState(s, kMDestBlend) != kBlendOne || !CoversWholeTarget(a, bound_rt_->gw, bound_rt_->gh))
         return false;
     for (int i = 0; i < 4; i++) {
         if (!stages.gw[i] || stages.gw[i] * 2 > bound_rt_->gw) continue;
-        LOG_FIRST_REPORT(16, "gles: skips undersized additive post-process %u wide onto %u wide, src blend %u",
+        LOG_FIRST_REPORT(16, "gles: skips full-frame undersized additive post-process %u wide onto %u wide, src blend %u",
                          stages.gw[i], bound_rt_->gw, SimpleState(s, kMSrcBlend));
         return true;
     }
@@ -1399,7 +1428,7 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
         PerfTimer bind_timer(perf_.bind_ms);
         for (int i = 0; i < 4; i++) BindTexture(s, i, stages);
     }
-    if (GlowComposite(s, stages)) return;
+    if (GlowComposite(s, a, stages)) return;
     PixelKey pk = MakePixelKey(s, stages.info);
     pk.quad = sh.quad;
     sh.pkey = Hash(&pk, sizeof(pk));
