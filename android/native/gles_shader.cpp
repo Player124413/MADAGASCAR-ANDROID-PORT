@@ -54,6 +54,14 @@ bool ToGlsl(const std::vector<uint32_t>& spv, spirv::Stage stage, const Translat
             plain(stage == spirv::Stage::Pixel ? res.stage_inputs : res.stage_outputs);
         }
         glsl = c.compile();
+        if (stage == spirv::Stage::Vertex) {
+            // GLES has no glPointSize state command. A vertex shader must write this built-in for GL_POINTS to have a
+            // defined raster size, even when the same shader is also used for triangles. One host pixel is the safe
+            // baseline until point-list expansion can be represented without the desktop geometry-shader path.
+            const size_t main = glsl.find("void main");
+            const size_t brace = main == std::string::npos ? std::string::npos : glsl.find('{', main);
+            if (brace != std::string::npos) glsl.insert(brace + 1, "\n    gl_PointSize = 1.0;\n");
+        }
         return true;
     } catch (const std::exception& e) {
         err = e.what();

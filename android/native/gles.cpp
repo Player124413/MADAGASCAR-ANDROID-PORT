@@ -5,10 +5,9 @@
 //   - every shader flips clip y, so a render target holds its rows top first like the console's and Vulkan's: viewport,
 //     scissor and copy rectangles are the console's rows as they are, texture coordinates need nothing, and only Present
 //     flips (the window's rows start at the bottom). Triangle winding is seen mirrored, so the front face is swapped.
-//   - depth is stored reversed as on Vulkan. With GL_EXT_clip_control the shaders write 0..1 depth as they do there;
-//     without it they map it to GL's -1..1 and the depth range maps it back.
+//   - depth uses the console's conventional 0..1 ordering. With GL_EXT_clip_control the shaders write that range
+//     directly; without it SPIRV-Cross maps it to GL's -1..1 clip range before rasterization.
 //   - guest textures in BGRA are uploaded as RGBA with the red and blue channels swizzled back when sampled.
-// What is left out is listed in docs/android-vulkan.md, under OpenGL ES.
 #if defined(__ANDROID__)
 
 #include <EGL/egl.h>
@@ -72,19 +71,21 @@ using BufferStorageFn = void(GL_APIENTRYP)(GLenum target, GLsizeiptr size, const
 // ---------------------------------------------------------------------------------------------------------------------
 // state translation: the console's values are mostly OpenGL's own (the NV2A takes them as they are), checked here
 
-GLenum Blend(uint32_t v, bool dst) {
+// GLES applies separate colour and alpha factors just like D3D/Vulkan. In particular, colour factors such as
+// SRC_COLOR become SRC_ALPHA for alpha blending; using glBlendFunc() made title fades and masked sprites corrupt alpha.
+GLenum Blend(uint32_t v, bool alpha) {
     switch (v) {
         case 0: return GL_ZERO;
         case 1: return GL_ONE;
-        case 0x300: return GL_SRC_COLOR;
-        case 0x301: return GL_ONE_MINUS_SRC_COLOR;
+        case 0x300: return alpha ? GL_SRC_ALPHA : GL_SRC_COLOR;
+        case 0x301: return alpha ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE_MINUS_SRC_COLOR;
         case 0x302: return GL_SRC_ALPHA;
         case 0x303: return GL_ONE_MINUS_SRC_ALPHA;
         case 0x304: return GL_DST_ALPHA;
         case 0x305: return GL_ONE_MINUS_DST_ALPHA;
-        case kBlendDestColor: return GL_DST_COLOR;
-        case 0x307: return GL_ONE_MINUS_DST_COLOR;
-        case 0x308: return dst ? GL_ONE : GL_SRC_ALPHA_SATURATE;  // a source factor only in ES
+        case kBlendDestColor: return alpha ? GL_DST_ALPHA : GL_DST_COLOR;
+        case 0x307: return alpha ? GL_ONE_MINUS_DST_ALPHA : GL_ONE_MINUS_DST_COLOR;
+        case 0x308: return alpha ? GL_ONE : GL_SRC_ALPHA_SATURATE;
         case 0x8001: return GL_CONSTANT_COLOR;
         case 0x8002: return GL_ONE_MINUS_CONSTANT_COLOR;
         case 0x8003: return GL_CONSTANT_ALPHA;
@@ -186,7 +187,12 @@ struct GlTarget {
     bool depth = false;
     uint32_t w = 0, h = 0;    // the host texture: the guest size times the render scale
     uint32_t gw = 0, gh = 0;  // the console surface's size, which the title's rects and viewports are in
-    uint32_t data = 0;
+    uint32_t data = 0, bytes = 0;
+    uint64_t epoch = 0, sig = 0;
+    // A target may be locked and modified by the guest between GPU passes. `read` is its guest-sized BGRA image after
+    // the last readback, so CPU edits can be folded back without erasing the rest of a GPU-generated picture.
+    bool drawn = false;
+    std::vector<uint8_t> read;
 };
 
 struct GlTex {
@@ -194,7 +200,7 @@ struct GlTex {
     TextureDesc d;
     GLenum target = GL_TEXTURE_2D, internal = GL_RGBA8;
     uint32_t levels = 1, pad_w = 0, pad_h = 0;
-    uint64_t sig = 0, frame = ~0ull, palette = 0;
+    uint64_t sig = 0, frame = ~0ull, palette = 0, epoch = 0;
     bool decode_bc = false, compressed = false, r16_as_float = false, unfilterable = false;
 };
 
@@ -209,6 +215,43 @@ struct DrawTextures {
     GLuint tex[4] = {};
     bool unfilterable[4] = {};
 };
+
+uint32_t GuestPitch(uint32_t width) { return (width * 4 + 63) & ~63u; }
+
+// A GPU target becomes a CPU source after Sync(). A resource lock then calls MarkDirty(), allowing us to distinguish a
+// real CPU edit from the readback we just delivered. The byte comparison also covers callers that only touched a part of
+// the surface.
+bool Changed(const GlTarget& t) {
+    if (t.drawn || t.read.empty()) return false;
+    const uint32_t row = t.gw * 4, pitch = GuestPitch(t.gw);
+    const uint8_t* guest = static_cast<const uint8_t*>(kernel::HostPtr(t.data));
+    for (uint32_t y = 0; y < t.gh; y++)
+        if (std::memcmp(guest + size_t(y) * pitch, &t.read[size_t(y) * row], row)) return true;
+    return false;
+}
+
+bool LatchCpuWrite(GlTarget& t) {
+    const uint64_t epoch = DirtyEpoch(t.data);
+    if (epoch <= t.epoch) return false;
+    t.epoch = epoch;
+    const uint64_t sig = MemSig(t.data, t.bytes);
+    if (sig == t.sig && !Changed(t)) return false;
+    t.sig = sig;
+    return true;
+}
+
+// Merge guest changes made after a Sync into the cached BGRA picture. Pixels untouched by the CPU remain exactly what
+// the GPU rendered, which is important for lock-and-draw HUD/video paths.
+void LatchCpuChanges(GlTarget& t) {
+    const uint32_t pitch = GuestPitch(t.gw);
+    const uint8_t* guest = static_cast<const uint8_t*>(kernel::HostPtr(t.data));
+    for (uint32_t y = 0; y < t.gh; y++)
+        for (uint32_t x = 0; x < t.gw; x++) {
+            const uint8_t* src = guest + size_t(y) * pitch + x * 4;
+            uint8_t* dst = &t.read[(size_t(y) * t.gw + x) * 4];
+            if (std::memcmp(src, dst, 4)) std::memcpy(dst, src, 4);
+        }
+}
 
 // a per frame region of a streaming buffer: written by the CPU, read by draws of that frame
 class Ring {
@@ -294,9 +337,12 @@ private:
     void WaitAll();       // the GPU finished everything recorded so far
     void ApplyScale();
     // targets
+    GlTarget* FindTarget(const Surface& s, bool depth);
     GlTarget* EnsureTarget(const Surface& s, bool depth);
     void ReleaseTarget(GlTarget& t);
     bool BindFramebuffer(GlTarget* rt, GlTarget* ds);
+    bool UploadTarget(GlTarget& t, const TextureDesc& d);
+    bool DepthCopy(const State& s);
     // draw
     GLuint Shader(const std::string& hlsl, spirv::Stage stage, uint64_t& hash);
     GLuint Program(uint64_t vh, uint64_t ph, GLuint vs, GLuint ps);
@@ -622,7 +668,7 @@ void GlesBackend::Sync(uint32_t data, uint32_t) {
     if (!MakeCurrent()) return;
     data = mem::VirtualFromPhysical(data);
     auto it = targets_.find(uint64_t(data) << 1);
-    if (it == targets_.end() || it->second.depth) return;
+    if (it == targets_.end() || it->second.depth || !it->second.drawn) return;
     GlTarget& t = it->second;
     const GLenum attachment = GL_COLOR_ATTACHMENT0;
     glBindFramebuffer(GL_READ_FRAMEBUFFER, present_fbo_);
@@ -640,20 +686,25 @@ void GlesBackend::Sync(uint32_t data, uint32_t) {
     bound_fbo_ = ~0u;
     if (!read_ok) return;
 
-    const uint32_t pitch = (t.gw * 4 + 63) & ~63u;
+    const uint32_t pitch = GuestPitch(t.gw);
     uint8_t* guest = static_cast<uint8_t*>(kernel::HostPtr(data));
+    t.read.resize(size_t(t.gw) * t.gh * 4);
     for (uint32_t y = 0; y < t.gh; y++) {
         const uint32_t sy = std::min(uint32_t((uint64_t(y) * t.h + t.gh / 2) / t.gh), t.h - 1);
         uint8_t* dst = guest + size_t(y) * pitch;
+        uint8_t* cached = &t.read[size_t(y) * t.gw * 4];
         for (uint32_t x = 0; x < t.gw; x++) {
             const uint32_t sx = std::min(uint32_t((uint64_t(x) * t.w + t.gw / 2) / t.gw), t.w - 1);
             const uint8_t* src = &staging_[(size_t(sy) * t.w + sx) * 4];
-            dst[x * 4 + 0] = src[2];
-            dst[x * 4 + 1] = src[1];
-            dst[x * 4 + 2] = src[0];
-            dst[x * 4 + 3] = src[3];
+            // GL stores RGBA; the guest's locked colour surface is BGRA.
+            dst[x * 4 + 0] = cached[x * 4 + 0] = src[2];
+            dst[x * 4 + 1] = cached[x * 4 + 1] = src[1];
+            dst[x * 4 + 2] = cached[x * 4 + 2] = src[0];
+            dst[x * 4 + 3] = cached[x * 4 + 3] = src[3];
         }
     }
+    t.drawn = false;
+    t.sig = MemSig(t.data, t.bytes);
 }
 
 void GlesBackend::WaitGpuFrame(uint64_t n) {
@@ -694,6 +745,17 @@ void GlesBackend::ReleaseTarget(GlTarget& t) {
     t.tex = t.feedback = 0;
 }
 
+GlTarget* GlesBackend::FindTarget(const Surface& s, bool depth) {
+    if (!s.header) return nullptr;
+    uint32_t gw, gh;
+    SurfaceSize(s, gw, gh);
+    const uint32_t data = mem::VirtualFromPhysical(s.data);
+    const uint64_t key = uint64_t(data) << 1 | (depth ? 1 : 0);
+    auto it = targets_.find(key);
+    if (it == targets_.end() || it->second.gw != gw || it->second.gh != gh) return nullptr;
+    return &it->second;
+}
+
 GlTarget* GlesBackend::EnsureTarget(const Surface& s, bool depth) {
     if (!s.header) return nullptr;
     uint32_t gw, gh;
@@ -716,6 +778,11 @@ GlTarget* GlesBackend::EnsureTarget(const Surface& s, bool depth) {
     t.w = std::max(1u, uint32_t(std::lround(gw * sx_)));
     t.h = std::max(1u, uint32_t(std::lround(gh * sy_)));
     t.data = data;
+    t.bytes = depth ? gw * gh * 4 : GuestPitch(gw) * gh;
+    // Do not consume the current dirty epoch here. The guest may have populated this surface before GLES first sees
+    // it; the first draw/present must upload that CPU content instead of presenting the freshly-cleared black texture.
+    t.epoch = 0;
+    t.sig = ~0ull;
     LOGI("gles: new %s target %08X %ux%u at %ux%u", depth ? "depth" : "colour", data, gw, gh, t.w, t.h);
     glGenTextures(1, &t.tex);
     glBindTexture(GL_TEXTURE_2D, t.tex);
@@ -770,6 +837,86 @@ bool GlesBackend::BindFramebuffer(GlTarget* rt, GlTarget* ds) {
         bound_fbo_ = fbo;
     }
     return true;
+}
+
+// Upload a guest-written colour surface into its GLES target. DecodeLevel supplies packed BGRA rows; GLES targets are
+// RGBA, so conversion and scaling happen here rather than relying on an optional BGRA upload extension. The rows are
+// deliberately not flipped: clip-y conversion makes GL row zero the guest's top row throughout this backend.
+bool GlesBackend::UploadTarget(GlTarget& t, const TextureDesc& d) {
+    if (t.depth || !d.width || !d.height) return false;
+    std::vector<uint8_t> pixels;
+    uint32_t pitch = 0;
+    const bool merge = !t.drawn && d.width == t.gw && d.height == t.gh &&
+                       t.read.size() == size_t(t.gw) * t.gh * 4;
+    if (merge) {
+        LatchCpuChanges(t);
+        pixels = t.read;
+        pitch = t.gw * 4;
+    } else {
+        DecodeLevel(d, 0, 0, static_cast<const uint8_t*>(kernel::HostPtr(d.data)), nullptr, pixels, pitch);
+    }
+    if (!pitch || pixels.size() < size_t(pitch) * d.height) return false;
+
+    staging_.resize(size_t(t.w) * t.h * 4);
+    for (uint32_t y = 0; y < t.h; y++) {
+        const uint32_t sy = std::min(uint32_t((uint64_t(y) * d.height + t.h / 2) / t.h), d.height - 1);
+        for (uint32_t x = 0; x < t.w; x++) {
+            const uint32_t sx = std::min(uint32_t((uint64_t(x) * d.width + t.w / 2) / t.w), d.width - 1);
+            const uint8_t* src = &pixels[size_t(sy) * pitch + sx * 4];
+            uint8_t* dst = &staging_[(size_t(y) * t.w + x) * 4];
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = src[3];
+        }
+    }
+    glBindTexture(GL_TEXTURE_2D, t.tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(t.w), GLsizei(t.h), GL_RGBA, GL_UNSIGNED_BYTE, staging_.data());
+    bool ok = true;
+    for (GLenum e; (e = glGetError()) != GL_NO_ERROR;) {
+        LOG_FIRST(8, "gles: %s at CPU target upload (0x%04X)", GlError(e), e);
+        ok = false;
+    }
+    return ok;
+}
+
+// Madagascar also copies a sampled depth target into another depth surface by drawing a colour fullscreen pass. Keep
+// it as a depth copy on GLES; treating it as colour creates a separate black target and breaks later depth-tested
+// gameplay passes. Equal-size targets use the direct copy path; FBO blit covers differently-sized transient targets.
+bool GlesBackend::DepthCopy(const State& s) {
+    TextureDesc d;
+    if (!s.rt.header || !s.textures[0] || !Describe(s.textures[0], d) || Format(d.format).depth || d.cube ||
+        d.depth != 1)
+        return false;
+    const uint64_t dst_key = uint64_t(mem::VirtualFromPhysical(s.rt.data)) << 1 | 1;
+    const uint64_t src_key = uint64_t(d.data) << 1 | 1;
+    auto di = targets_.find(dst_key), si = targets_.find(src_key);
+    if (di == targets_.end() || si == targets_.end() || di == si) return false;
+    GlTarget& dst = di->second;
+    GlTarget& src = si->second;
+    if (src.w == dst.w && src.h == dst.h) {
+        glCopyImageSubData(src.tex, GL_TEXTURE_2D, 0, 0, 0, 0, dst.tex, GL_TEXTURE_2D, 0, 0, 0, 0,
+                           GLsizei(src.w), GLsizei(src.h), 1);
+    } else {
+        if (!BindFramebuffer(nullptr, &src)) return false;
+        const GLuint read = bound_fbo_;
+        if (!BindFramebuffer(nullptr, &dst)) return false;
+        const GLuint draw = bound_fbo_;
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
+        glBlitFramebuffer(0, 0, GLsizei(src.w), GLsizei(src.h), 0, 0, GLsizei(dst.w), GLsizei(dst.h),
+                          GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+        // Read and draw bindings differ after the blit; force the next BindFramebuffer to establish both again.
+        bound_fbo_ = ~0u;
+    }
+    bool ok = true;
+    for (GLenum e; (e = glGetError()) != GL_NO_ERROR;) {
+        LOG_FIRST(8, "gles: %s at depth copy (0x%04X)", GlError(e), e);
+        ok = false;
+    }
+    if (ok) dst.drawn = true;
+    return ok;
 }
 
 void GlesBackend::SetScissor(bool on) {
@@ -932,6 +1079,9 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
     if (tit != targets_.end() && !d.cube && d.depth == 1 && !fi.compressed && tit->second.gw == d.width &&
         tit->second.gh == d.height) {
         GlTarget& t = tit->second;
+        // A lock can have changed this surface after its last GPU pass. Re-upload before either direct sampling or a
+        // feedback snapshot; otherwise title/video/HUD passes sample a stale (often black) target.
+        if (!t.depth && LatchCpuWrite(t)) UploadTarget(t, d);
         if (&t == bound_rt_ || &t == bound_ds_) {
             // OpenGL cannot sample an attachment while it is being rendered to. Snapshot it first, matching Vulkan's
             // feedback image, instead of silently substituting a black dummy and losing glow/water/post-process draws.
@@ -963,7 +1113,7 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
     GlTex& tx = textures_[key];
     const bool same = tx.tex && tx.d.width == d.width && tx.d.height == d.height && tx.d.depth == d.depth &&
                       tx.d.levels == d.levels && tx.d.format == d.format && tx.d.cube == d.cube &&
-                      tx.d.linear == d.linear;
+                      tx.d.linear == d.linear && tx.d.pitch == d.pitch;
     if (!same) {
         if (tx.tex) glDeleteTextures(1, &tx.tex);
         tx = GlTex{};
@@ -1019,9 +1169,12 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
         }
         tx.sig = ~0ull;
     }
-    // the bytes are checked once a frame
-    if (tx.frame != presents_) {
+    // Check at least once per presentation, and immediately after a guest lock marks the resource dirty. The latter
+    // matters when a movie/HUD texture is updated and consumed again before the next Present.
+    const uint64_t epoch = DirtyEpoch(d.data);
+    if (tx.frame != presents_ || tx.epoch != epoch) {
         tx.frame = presents_;
+        tx.epoch = epoch;
         const uint64_t sig = MemSig(d.data, TotalSize(d));
         if (sig != tx.sig || palette.hash != tx.palette) {
             tx.sig = sig;
@@ -1063,9 +1216,10 @@ GLuint GlesBackend::Sampler(const State& s, int i, const DrawTextures& stages) {
                   : 1.0f;
     Color(t[kTssBorderColor], k.border);
     if (shadow) {
-        // the console tests texel OP r with the standard GLES depth convention
+        // The console tests texel OP r, while GLES's shadow sampler tests r OP texel. Depth itself is conventional,
+        // so swap only the comparison operands (LESS becomes GREATER, etc.), as the Vulkan backend does.
         k.compare = GL_COMPARE_REF_TO_TEXTURE;
-        k.func = GLint(Cmp(s.rs[kRsShadowFunc]));
+        k.func = GLint(ReversedCmp(s.rs[kRsShadowFunc]));
     } else {
         k.compare = GL_NONE;
     }
@@ -1097,8 +1251,8 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
     if (has_rt && SimpleState(s, kMBlendEnable)) {
         glEnable(GL_BLEND);
         const uint32_t src = SimpleState(s, kMSrcBlend), dst = SimpleState(s, kMDestBlend);
-        glBlendFunc(Blend(src, false), Blend(dst, true));
-        glBlendEquation(BlendOp(SimpleState(s, kMBlendOp)));
+        glBlendFuncSeparate(Blend(src, false), Blend(dst, false), Blend(src, true), Blend(dst, true));
+        glBlendEquationSeparate(BlendOp(SimpleState(s, kMBlendOp)), BlendOp(SimpleState(s, kMBlendOp)));
         float bf[4];
         Color(SimpleState(s, kMBlendColor), bf);
         glBlendColor(bf[0], bf[1], bf[2], bf[3]);
@@ -1110,11 +1264,17 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
 
     // depth and stencil
     bool zen = false, sten = false;
-    float zslope = 0;
+    float zslope = 0, zunits = 0;
     if (has_ds) {
         zen = s.rs[kRsZEnable] != 0;
         sten = s.rs[kRsStencilEnable] != 0;
-        if (OffsetsPolygons(s, a.topology)) zslope = Bits(SimpleState(s, kMSlopeScale));
+        if (OffsetsPolygons(s, a.topology)) {
+            // D3D stores the constant bias in depth-buffer units. GLES accepts a corresponding unit term in addition
+            // to the slope term; omitting it causes coplanar decals and character shadows to flicker or disappear.
+            constexpr float kDepth24Max = 16777215.0f;
+            zslope = Bits(SimpleState(s, kMSlopeScale));
+            zunits = Bits(SimpleState(s, kMDepthOffset)) * kDepth24Max / s.zscale;
+        }
     }
     if (zen) {
         glEnable(GL_DEPTH_TEST);
@@ -1133,9 +1293,9 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
     } else {
         glDisable(GL_STENCIL_TEST);
     }
-    if (zslope != 0) {
+    if (zslope != 0 || zunits != 0) {
         glEnable(GL_POLYGON_OFFSET_FILL);
-        glPolygonOffset(zslope, 0);
+        glPolygonOffset(zslope, zunits);
     } else {
         glDisable(GL_POLYGON_OFFSET_FILL);
     }
@@ -1156,6 +1316,7 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     if (!MakeCurrent()) return;
     PerfTimer draw_timer(perf_.draw_ms);
     perf_.draws++;
+    if (DepthCopy(s)) return;
     Assembled& a = asm_;
     if (!Assemble(s, prim, start, count, indices, a)) return;
 
@@ -1163,6 +1324,12 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     GlTarget* ds = s.rs[kRsZEnable] || s.rs[kRsStencilEnable] ? EnsureTarget(s.zs, true) : nullptr;
     if (rt && ds && (rt->w != ds->w || rt->h != ds->h)) ds = nullptr;
     if (!rt && !ds) return;
+    // CPU writes to a colour target must land before this draw, not after it. This is used by title/menu/video paths
+    // and is why a target needs more than a GPU-only texture cache.
+    if (rt && LatchCpuWrite(*rt)) {
+        TextureDesc d;
+        if (DescribeSurface(s.rt, d)) UploadTarget(*rt, d);
+    }
     bound_rt_ = rt;
     bound_ds_ = ds;
 
@@ -1315,6 +1482,8 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     } else {
         glDrawArrays(mode, 0, GLsizei(a.draw_count));
     }
+    if (rt) rt->drawn = true;
+    if (ds) ds->drawn = true;
     GL_CHECK("draw");
 }
 
@@ -1326,6 +1495,10 @@ void GlesBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, ui
     GlTarget* rt = (flags & kClearTarget) ? EnsureTarget(s.rt, false) : nullptr;
     GlTarget* ds = (flags & (kClearZ | kClearStencil)) ? EnsureTarget(s.zs, true) : nullptr;
     if (!rt && !ds) return;
+    if (rt && LatchCpuWrite(*rt)) {
+        TextureDesc d;
+        if (DescribeSurface(s.rt, d)) UploadTarget(*rt, d);
+    }
     const GlTarget* any = rt ? rt : ds;
     const float kx = float(any->w) / float(any->gw), ky = float(any->h) / float(any->gh);  // console pixels to host
     struct Box {
@@ -1381,19 +1554,33 @@ void GlesBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, ui
         if (rt) clear_into(rt, nullptr);
         if (ds) clear_into(nullptr, ds);
     }
+    if (rt) rt->drawn = true;
+    if (ds) ds->drawn = true;
     GL_CHECK("clear");
 }
 
 void GlesBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects, uint32_t dst_points) {
     if (!MakeCurrent()) return;
     const bool depth = Format(src.format).depth;
-    GlTarget* st = EnsureTarget(src, depth);
-    GlTarget* dt = EnsureTarget(dst, depth);
-    if (!st || !dt) {
-        CopySurfaceMemory(src, dst, count, src_rects, dst_points);
+    // A surface can exist solely in guest memory. Creating an empty GLES target for it turns CopyRects into a black
+    // GPU-to-GPU copy; keep the memory path until the source has actually been rendered.
+    GlTarget* st = FindTarget(src, depth);
+    if (!st || !st->drawn) {
+        if (!CopySurfaceMemory(src, dst, count, src_rects, dst_points)) {
+            LOG_FIRST(8, "gles: CopyRects %08X to %08X skipped", src.data, dst.data);
+            return;
+        }
+        if (!depth) {
+            if (GlTarget* dt = FindTarget(dst, false)) {
+                TextureDesc d;
+                if (DescribeSurface(dst, d) && LatchCpuWrite(*dt)) UploadTarget(*dt, d);
+            }
+        }
         return;
     }
-    if (st == dt) return;
+    GlTarget* dt = EnsureTarget(dst, depth);
+    st = FindTarget(src, depth);  // EnsureTarget may have replaced a same-address target
+    if (!st || !dt || st == dt) return;
     const uint32_t n = count ? count : 1;
     for (uint32_t i = 0; i < n; i++) {
         int32_t l = 0, t = 0, r = int32_t(st->gw), b = int32_t(st->gh), dx = 0, dy = 0;  // console pixels
@@ -1420,9 +1607,10 @@ void GlesBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, u
         dy = std::clamp(int32_t(dy * dky), 0, int32_t(dt->h));
         const int32_t cw = std::min(r - l, int32_t(dt->w) - dx), ch = std::min(b - t, int32_t(dt->h) - dy);
         if (cw <= 0 || ch <= 0) continue;
-        // both hold their rows top first: the console's rects are the rows
+        // Both targets hold their rows top first, so the console's rectangles map without a Y inversion.
         glCopyImageSubData(st->tex, GL_TEXTURE_2D, 0, l, t, 0, dt->tex, GL_TEXTURE_2D, 0, dx, dy, 0, cw, ch, 1);
     }
+    dt->drawn = true;
     GL_CHECK("copy");
 }
 
@@ -1444,6 +1632,10 @@ void GlesBackend::ApplyScale() {
 void GlesBackend::Present(const Surface& front) {
     if (!MakeCurrent()) return;
     GlTarget* t = EnsureTarget(front, false);
+    if (t && LatchCpuWrite(*t)) {
+        TextureDesc d;
+        if (DescribeSurface(front, d)) UploadTarget(*t, d);
+    }
     if (surface_ == EGL_NO_SURFACE) {
         // the app is in the background: the frame is skipped (at a calm pace, the game is not visible) until the
         // activity has a new window, then a surface is made from it
