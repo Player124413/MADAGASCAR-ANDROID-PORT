@@ -57,7 +57,10 @@ constexpr size_t kVertexRegion = 24u << 20;      // per frame: vertices
 constexpr size_t kIndexRegion = 4u << 20;        // per frame: indices
 constexpr size_t kUniformRegion = 16u << 20;     // per frame: constants
 constexpr float kDepthFar = 1;                   // conventional GLES depth
-constexpr GLenum kDepthFormat = GL_DEPTH32F_STENCIL8;
+// Xbox render surfaces and Vulkan's preferred Android path are D24S8. Using ES's core D24S8 keeps both the
+// depth comparison precision and the sampled UI/stencil-mask representation aligned with the Vulkan reference,
+// rather than using GLES-only D32F_S8 representation for every console depth surface.
+constexpr GLenum kDepthFormat = GL_DEPTH24_STENCIL8;
 
 // GL_EXT_buffer_storage and GL_EXT_texture_norm16 by value: not every NDK header names them.
 constexpr GLbitfield kMapPersistent = 0x0040, kMapCoherent = 0x0080;
