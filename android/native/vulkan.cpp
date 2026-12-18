@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -2839,14 +2840,33 @@ void VulkanBackend::TraceMenuDraw(const State& s, const Assembled& a, const Draw
         if (s.textures[size_t(i)] && Describe(s.textures[size_t(i)], d)) tex[i] = d.data;
     }
     const uint32_t vertices = a.index_count ? a.index_count : a.draw_count;
-    const uint64_t vb = a.buffer_count && a.buffers[0].src ? Hash(a.buffers[0].src, a.buffers[0].bytes) : 0;
+    // `v` is the bytes fed to vertex-buffer slot zero, not a shader or cache key. Include the entire assembled
+    // input below too: multiple stream buffers, their guest identities/strides, and any index list. This separates a
+    // producer/assembler race from a backend upload or shader difference without changing what either backend draws.
+    const VertexBuffer& b0 = a.buffer_count ? a.buffers[0] : VertexBuffer{};
+    const uint64_t vb = b0.src && b0.bytes ? Hash(b0.src, b0.bytes) : 0;
+    auto guest_address = [](const uint8_t* p) {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(kernel::g_base);
+        const uintptr_t at = reinterpret_cast<uintptr_t>(p);
+        return p && at >= base && at - base <= 0xFFFFFFFFull ? uint32_t(at - base) : 0u;
+    };
+    uint64_t raw = Hash(&a.buffer_count, sizeof(a.buffer_count));
+    for (uint32_t i = 0; i < a.buffer_count; i++) {
+        const VertexBuffer& b = a.buffers[i];
+        const uint32_t meta[3] = {guest_address(b.src), b.bytes, b.stride};
+        raw = Hash(meta, sizeof(meta), raw);
+        if (b.src && b.bytes) raw = Hash(b.src, b.bytes, raw);
+    }
+    const uint32_t index_bytes = a.index_count * (a.index16 ? 2 : 4);
+    const uint64_t ix = a.index_src && index_bytes ? Hash(a.index_src, index_bytes) : 0;
     const uint64_t vsc = Hash(s.vsc.data(), sizeof(s.vsc));
     const uint64_t state = Hash(s.simple.data(), sizeof(s.simple));
-    LOGR("menu-flow vulkan: %03u DR dst %08X kind%u rt %08X ds %08X n%u v%llX c%llX q%llX pk%llX skip%u "
+    LOGR("menu-flow vulkan: %03u DR dst %08X kind%u rt %08X ds %08X n%u v%llX b%08X/%u/%u r%llX i%llX c%llX q%llX pk%llX skip%u "
          "blend%u %X/%X mask%X alpha%u %X/%u z%u %X/%u st%u %X/%X/%X t0 %08X f%X rt%u fb%u t1 %08X f%X rt%u fb%u "
          "vp %u,%u %u,%u",
          menu_trace_++, out->data, uint32_t(out->depth), draw_rt_ ? draw_rt_->data : 0, draw_ds_ ? draw_ds_->data : 0, vertices,
-         (unsigned long long)vb, (unsigned long long)vsc, (unsigned long long)state, (unsigned long long)Hash(&pk, sizeof(pk)), skipped,
+         (unsigned long long)vb, guest_address(b0.src), b0.bytes, b0.stride, (unsigned long long)raw,
+         (unsigned long long)ix, (unsigned long long)vsc, (unsigned long long)state, (unsigned long long)Hash(&pk, sizeof(pk)), skipped,
          SimpleState(s, kMBlendEnable), SimpleState(s, kMSrcBlend), SimpleState(s, kMDestBlend),
          SimpleState(s, kMColorWriteEnable), SimpleState(s, kMAlphaTestEnable), SimpleState(s, kMAlphaFunc),
          SimpleState(s, kMAlphaRef), s.rs[kRsZEnable], SimpleState(s, kMZFunc), SimpleState(s, kMZWriteEnable),
