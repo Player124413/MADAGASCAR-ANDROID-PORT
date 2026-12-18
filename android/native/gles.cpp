@@ -1199,7 +1199,10 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
     if (tx.frame != presents_ || tx.epoch != epoch) {
         tx.frame = presents_;
         tx.epoch = epoch;
-        const uint64_t sig = MemSig(d.data, TotalSize(d));
+        // Match Vulkan/D3D12: a lock/dirty write must invalidate the uploaded copy even when the small changed
+        // region misses MemSig's samples. Madagascar changes menu-button alpha in tiny areas of a larger atlas;
+        // keeping an older GLES upload leaves green selection strips from previous rows visible.
+        const uint64_t sig = MemSig(d.data, TotalSize(d)) ^ epoch ^ palette.hash;
         if (sig != tx.sig || palette.hash != tx.palette) {
             tx.sig = sig;
             tx.palette = palette.hash;
