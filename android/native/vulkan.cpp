@@ -2824,13 +2824,15 @@ void VulkanBackend::BuildPipelineKey(const State& s, const Assembled& a, const D
 // guessed shader change. The address/sequence makes GLES and Vulkan traces directly comparable.
 void VulkanBackend::TraceMenuOp(const char* op, const Target& target, uint32_t other, uint64_t detail) const {
     if (target.gw != 640 || target.gh != 480 || menu_trace_ >= 768) return;
-    LOGR("menu-flow vulkan: %03u %s dst %08X src %08X x %llX", menu_trace_++, op, target.data, other,
+    LOGR("menu-flow vulkan: %03u %s dst %08X kind%u src %08X x %llX", menu_trace_++, op, target.data, uint32_t(target.depth), other,
          (unsigned long long)detail);
 }
 
+// Match the GLES menu-mask capture: selection strips are enabled by depth/stencil writes, not just colour draws.
 void VulkanBackend::TraceMenuDraw(const State& s, const Assembled& a, const DrawShaders&,
                                   const DrawTextures& stages, const PixelKey& pk, bool skipped) const {
-    if (!draw_rt_ || draw_rt_->gw != 640 || draw_rt_->gh != 480 || !a.pretransformed || menu_trace_ >= 768) return;
+    const Target* out = draw_rt_ ? draw_rt_ : draw_ds_;
+    if (!out || out->gw != 640 || out->gh != 480 || !a.pretransformed || menu_trace_ >= 768) return;
     uint32_t tex[2] = {};
     for (int i = 0; i < 2; i++) {
         TextureDesc d;
@@ -2840,14 +2842,17 @@ void VulkanBackend::TraceMenuDraw(const State& s, const Assembled& a, const Draw
     const uint64_t vb = a.buffer_count && a.buffers[0].src ? Hash(a.buffers[0].src, a.buffers[0].bytes) : 0;
     const uint64_t vsc = Hash(s.vsc.data(), sizeof(s.vsc));
     const uint64_t state = Hash(s.simple.data(), sizeof(s.simple));
-    LOGR("menu-flow vulkan: %03u DR dst %08X n%u v%llX c%llX q%llX pk%llX skip%u blend%u %X/%X mask%X alpha%u %X/%u "
-         "t0 %08X f%X rt%u fb%u t1 %08X f%X rt%u fb%u vp %u,%u %u,%u",
-         menu_trace_++, draw_rt_->data, vertices, (unsigned long long)vb, (unsigned long long)vsc,
-         (unsigned long long)state, (unsigned long long)Hash(&pk, sizeof(pk)), skipped,
+    LOGR("menu-flow vulkan: %03u DR dst %08X kind%u rt %08X ds %08X n%u v%llX c%llX q%llX pk%llX skip%u "
+         "blend%u %X/%X mask%X alpha%u %X/%u z%u %X/%u st%u %X/%X/%X t0 %08X f%X rt%u fb%u t1 %08X f%X rt%u fb%u "
+         "vp %u,%u %u,%u",
+         menu_trace_++, out->data, uint32_t(out->depth), draw_rt_ ? draw_rt_->data : 0, draw_ds_ ? draw_ds_->data : 0, vertices,
+         (unsigned long long)vb, (unsigned long long)vsc, (unsigned long long)state, (unsigned long long)Hash(&pk, sizeof(pk)), skipped,
          SimpleState(s, kMBlendEnable), SimpleState(s, kMSrcBlend), SimpleState(s, kMDestBlend),
          SimpleState(s, kMColorWriteEnable), SimpleState(s, kMAlphaTestEnable), SimpleState(s, kMAlphaFunc),
-         SimpleState(s, kMAlphaRef), tex[0], pk.tex[0].flags, stages.gw[0], stages.feedback[0], tex[1],
-         pk.tex[1].flags, stages.gw[1], stages.feedback[1], s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h);
+         SimpleState(s, kMAlphaRef), s.rs[kRsZEnable], SimpleState(s, kMZFunc), SimpleState(s, kMZWriteEnable),
+         s.rs[kRsStencilEnable], SimpleState(s, kMStencilFunc), SimpleState(s, kMStencilMask), SimpleState(s, kMStencilWriteMask),
+         tex[0], pk.tex[0].flags, stages.gw[0], stages.feedback[0], tex[1], pk.tex[1].flags, stages.gw[1],
+         stages.feedback[1], s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h);
 }
 
 // An undersized colour target additively composited over the full game frame is the unstable Android glow path. On

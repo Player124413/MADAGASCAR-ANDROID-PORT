@@ -57,10 +57,7 @@ constexpr size_t kVertexRegion = 24u << 20;      // per frame: vertices
 constexpr size_t kIndexRegion = 4u << 20;        // per frame: indices
 constexpr size_t kUniformRegion = 16u << 20;     // per frame: constants
 constexpr float kDepthFar = 1;                   // conventional GLES depth
-// Xbox render surfaces and Vulkan's preferred Android path are D24S8. Using ES's core D24S8 keeps both the
-// depth comparison precision and the sampled UI/stencil-mask representation aligned with the Vulkan reference,
-// rather than using GLES-only D32F_S8 representation for every console depth surface.
-constexpr GLenum kDepthFormat = GL_DEPTH24_STENCIL8;
+constexpr GLenum kDepthFormat = GL_DEPTH32F_STENCIL8;
 
 // GL_EXT_buffer_storage and GL_EXT_texture_norm16 by value: not every NDK header names them.
 constexpr GLbitfield kMapPersistent = 0x0040, kMapCoherent = 0x0080;
@@ -1360,13 +1357,17 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
 // guessed shader change. The address/sequence makes GLES and Vulkan traces directly comparable.
 void GlesBackend::TraceMenuOp(const char* op, const GlTarget& target, uint32_t other, uint64_t detail) const {
     if (target.gw != 640 || target.gh != 480 || menu_trace_ >= 768) return;
-    LOGR("menu-flow gles: %03u %s dst %08X src %08X x %llX", menu_trace_++, op, target.data, other,
+    LOGR("menu-flow gles: %03u %s dst %08X kind%u src %08X x %llX", menu_trace_++, op, target.data, uint32_t(target.depth), other,
          (unsigned long long)detail);
 }
 
+// The green selection source is clipped by a depth/stencil target. Earlier records only covered colour-target draws,
+// which hid the mask-writing pass and made the two backends' otherwise equivalent depth clears look different. Record
+// either 640x480 attachment and the exact depth/stencil state for the pretransformed menu primitives.
 void GlesBackend::TraceMenuDraw(const State& s, const Assembled& a, const DrawShaders&, const DrawTextures& stages,
                                 const PixelKey& pk, bool skipped) const {
-    if (!bound_rt_ || bound_rt_->gw != 640 || bound_rt_->gh != 480 || !a.pretransformed || menu_trace_ >= 768) return;
+    const GlTarget* out = bound_rt_ ? bound_rt_ : bound_ds_;
+    if (!out || out->gw != 640 || out->gh != 480 || !a.pretransformed || menu_trace_ >= 768) return;
     uint32_t tex[2] = {};
     for (int i = 0; i < 2; i++) {
         TextureDesc d;
@@ -1376,14 +1377,17 @@ void GlesBackend::TraceMenuDraw(const State& s, const Assembled& a, const DrawSh
     const uint64_t vb = a.buffer_count && a.buffers[0].src ? Hash(a.buffers[0].src, a.buffers[0].bytes) : 0;
     const uint64_t vsc = Hash(s.vsc.data(), sizeof(s.vsc));
     const uint64_t state = Hash(s.simple.data(), sizeof(s.simple));
-    LOGR("menu-flow gles: %03u DR dst %08X n%u v%llX c%llX q%llX pk%llX skip%u blend%u %X/%X mask%X alpha%u %X/%u "
-         "t0 %08X f%X rt%u fb%u t1 %08X f%X rt%u fb%u vp %u,%u %u,%u",
-         menu_trace_++, bound_rt_->data, vertices, (unsigned long long)vb, (unsigned long long)vsc,
-         (unsigned long long)state, (unsigned long long)Hash(&pk, sizeof(pk)), skipped,
+    LOGR("menu-flow gles: %03u DR dst %08X kind%u rt %08X ds %08X n%u v%llX c%llX q%llX pk%llX skip%u "
+         "blend%u %X/%X mask%X alpha%u %X/%u z%u %X/%u st%u %X/%X/%X t0 %08X f%X rt%u fb%u t1 %08X f%X rt%u fb%u "
+         "vp %u,%u %u,%u",
+         menu_trace_++, out->data, uint32_t(out->depth), bound_rt_ ? bound_rt_->data : 0, bound_ds_ ? bound_ds_->data : 0, vertices,
+         (unsigned long long)vb, (unsigned long long)vsc, (unsigned long long)state, (unsigned long long)Hash(&pk, sizeof(pk)), skipped,
          SimpleState(s, kMBlendEnable), SimpleState(s, kMSrcBlend), SimpleState(s, kMDestBlend),
          SimpleState(s, kMColorWriteEnable), SimpleState(s, kMAlphaTestEnable), SimpleState(s, kMAlphaFunc),
-         SimpleState(s, kMAlphaRef), tex[0], pk.tex[0].flags, stages.gw[0], stages.feedback[0], tex[1],
-         pk.tex[1].flags, stages.gw[1], stages.feedback[1], s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h);
+         SimpleState(s, kMAlphaRef), s.rs[kRsZEnable], SimpleState(s, kMZFunc), SimpleState(s, kMZWriteEnable),
+         s.rs[kRsStencilEnable], SimpleState(s, kMStencilFunc), SimpleState(s, kMStencilMask), SimpleState(s, kMStencilWriteMask),
+         tex[0], pk.tex[0].flags, stages.gw[0], stages.feedback[0], tex[1], pk.tex[1].flags, stages.gw[1],
+         stages.feedback[1], s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h);
 }
 
 // An undersized colour target additively composited over the full game frame is the unstable Android glow path: on
@@ -1591,6 +1595,7 @@ void GlesBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, ui
     GlTarget* ds = (flags & (kClearZ | kClearStencil)) ? EnsureTarget(s.zs, true) : nullptr;
     if (!rt && !ds) return;
     if (rt) TraceMenuOp("CL", *rt, flags, color);
+    if (ds) TraceMenuOp("CL", *ds, flags, color);
     if (rt && LatchCpuWrite(*rt)) {
         TextureDesc d;
         if (DescribeSurface(s.rt, d)) UploadTarget(*rt, d);
