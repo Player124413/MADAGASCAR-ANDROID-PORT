@@ -29,6 +29,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "app/app.h"
@@ -359,6 +360,8 @@ private:
     void UploadTexture(GlTex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* guest, const uint32_t* palette);
     GLuint Sampler(const State& s, int stage, const DrawTextures& stages);
     bool GlowComposite(const State& s, const DrawTextures& stages) const;
+    void TraceMenuDraw(const State& s, const Assembled& a, const DrawShaders& sh, const DrawTextures& stages,
+                       const PixelKey& pk, bool skipped) const;
     void ApplyState(const State& s, const Assembled& a, bool has_rt, bool has_ds);
     void SetScissor(bool on);
 
@@ -1199,10 +1202,7 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
     if (tx.frame != presents_ || tx.epoch != epoch) {
         tx.frame = presents_;
         tx.epoch = epoch;
-        // Match Vulkan/D3D12: a lock/dirty write must invalidate the uploaded copy even when the small changed
-        // region misses MemSig's samples. Madagascar changes menu-button alpha in tiny areas of a larger atlas;
-        // keeping an older GLES upload leaves green selection strips from previous rows visible.
-        const uint64_t sig = MemSig(d.data, TotalSize(d)) ^ epoch ^ palette.hash;
+        const uint64_t sig = MemSig(d.data, TotalSize(d));
         if (sig != tx.sig || palette.hash != tx.palette) {
             tx.sig = sig;
             tx.palette = palette.hash;
@@ -1343,6 +1343,61 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
     if (s.rs[kRsFillMode] == kFillWireframe) LOG_FIRST(1, "gles: wireframe is drawn solid (ES has no polygon mode)");
 }
 
+// Temporary, bounded evidence capture for the menu backgrounds. It does not alter any state or pixels. The same
+// fields are emitted by Vulkan so one pair of on-device logs identifies the first state/resource divergence.
+void GlesBackend::TraceMenuDraw(const State& s, const Assembled& a, const DrawShaders& sh, const DrawTextures& stages,
+                                const PixelKey& pk, bool skipped) const {
+    const uint32_t vertices = a.index_count ? a.index_count : a.draw_count;
+    if (!bound_rt_ || bound_rt_->gw != 640 || bound_rt_->gh != 480 || a.topology != Topology::Triangles || vertices > 6 ||
+        s.rs[kRsZEnable])
+        return;
+
+    uint64_t key = Hash(&sh.vkey, sizeof(sh.vkey));
+    key = Hash(&pk, sizeof(pk), key);
+    key = Hash(s.textures.data(), sizeof(s.textures), key);
+    key = Hash(&a.decode, sizeof(a.decode), key);
+    if (a.buffer_count && a.buffers[0].src)
+        key = Hash(a.buffers[0].src, std::min<size_t>(a.buffers[0].bytes, size_t(a.buffers[0].stride) * 6), key);
+    static std::unordered_set<uint64_t> seen;
+    if (seen.size() >= 192 || !seen.insert(key).second) return;
+
+    float left = 0, top = 0, right = 0, bottom = 0;
+    bool rect = false;
+    const VertexElement& pos = a.elements[0];
+    if ((pos.format == DXGI_FORMAT_R32G32_FLOAT || pos.format == DXGI_FORMAT_R32G32B32_FLOAT ||
+         pos.format == DXGI_FORMAT_R32G32B32A32_FLOAT) &&
+        pos.buffer < a.buffer_count) {
+        const VertexBuffer& vb = a.buffers[pos.buffer];
+        const uint32_t n = vb.stride ? std::min(vertices, vb.bytes / vb.stride) : 0;
+        for (uint32_t i = 0; i < n && pos.offset + sizeof(float) * 2 <= vb.stride; i++) {
+            float xy[2];
+            std::memcpy(xy, vb.src + size_t(i) * vb.stride + pos.offset, sizeof(xy));
+            if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) continue;
+            if (!rect) left = right = xy[0], top = bottom = xy[1], rect = true;
+            else {
+                left = std::min(left, xy[0]);
+                top = std::min(top, xy[1]);
+                right = std::max(right, xy[0]);
+                bottom = std::max(bottom, xy[1]);
+            }
+        }
+    }
+
+    uint32_t tex[4] = {};
+    for (int i = 0; i < 4; i++) {
+        TextureDesc d;
+        if (s.textures[size_t(i)] && Describe(s.textures[size_t(i)], d)) tex[i] = d.data;
+    }
+    LOGR("menu-trace gles: raw %.1f,%.1f-%.1f,%.1f valid %u prog %u pre %u quad %u vs %llX ps %llX skip %u "
+         "blend %u %X/%X op %X mask %X alpha %u %X/%u ps %u/%u ff0 %X/%X t0 %08X k%u f%X rt%u "
+         "t1 %08X k%u f%X rt%u", left, top, right, bottom, rect, sh.prog, a.pretransformed, sh.quad,
+         (unsigned long long)sh.vkey, (unsigned long long)Hash(&pk, sizeof(pk)), skipped, SimpleState(s, kMBlendEnable),
+         SimpleState(s, kMSrcBlend), SimpleState(s, kMDestBlend), SimpleState(s, kMBlendOp),
+         SimpleState(s, kMColorWriteEnable), SimpleState(s, kMAlphaTestEnable), SimpleState(s, kMAlphaFunc),
+         SimpleState(s, kMAlphaRef), pk.programmable, pk.count, pk.ff[0][0], pk.ff[0][4], tex[0], pk.tex[0].kind,
+         pk.tex[0].flags, stages.gw[0], tex[1], pk.tex[1].kind, pk.tex[1].flags, stages.gw[1]);
+}
+
 // An undersized colour target additively composited over the full game frame is the unstable Android glow path: on
 // affected levels it turns into a soft-focus copy of the whole world. Omit precisely that signature on GLES, matching
 // Vulkan. Ordinary smaller targets (minimaps, UI, reflections) do not satisfy the full-frame destination and additive
@@ -1402,9 +1457,11 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
         PerfTimer bind_timer(perf_.bind_ms);
         for (int i = 0; i < 4; i++) BindTexture(s, i, stages);
     }
-    if (GlowComposite(s, stages)) return;
+    const bool skip_glow = GlowComposite(s, stages);
     PixelKey pk = MakePixelKey(s, stages.info);
     pk.quad = sh.quad;
+    TraceMenuDraw(s, a, sh, stages, pk, skip_glow);
+    if (skip_glow) return;
     sh.pkey = Hash(&pk, sizeof(pk));
     auto pit = shader_keys_.find(sh.pkey ^ kPixelKeySalt);  // pixel keys share the map, the salt keeps them apart
     if (pit != shader_keys_.end()) {
