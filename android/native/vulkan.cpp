@@ -575,6 +575,7 @@ struct DrawTextures {
     VkFormat fmt[4] = {};
     uint32_t levels[4] = {1, 1, 1, 1};
     bool rt[4] = {};
+    bool feedback[4] = {};  // temporary menu-flow capture: this stage reads a target snapshot
     float k[4] = {1, 1, 1, 1};
     float wide[4] = {};
     uint32_t gw[4] = {};  // a render target's guest width, 0 for any other texture
@@ -1112,6 +1113,9 @@ private:
     bool BindStageTextures(const State& s, DrawTextures& stages);
     VkImageView BindTexture(const State& s, int stage, DrawTextures& stages);
     bool GlowComposite(const State& s, const DrawTextures& stages) const;
+    void TraceMenuOp(const char* op, const Target& target, uint32_t other, uint64_t detail) const;
+    void TraceMenuDraw(const State& s, const Assembled& a, const DrawShaders& sh, const DrawTextures& stages,
+                       const PixelKey& pk, bool skipped) const;
     VkImageView BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
                                   DrawTextures& stages);
     VkImageView BindGuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi,
@@ -1212,6 +1216,8 @@ private:
     Image skin_;  // the touch controls' button skins (touch.cpp), made once
     bool skin_tried_ = false;
     bool gamma_ = false;
+    // Temporary bounded capture for stale menu-selection trails. It is removed with the corrective change.
+    mutable uint32_t menu_trace_ = 0;
     Target* draw_rt_ = nullptr;
     Target* draw_ds_ = nullptr;
     uint32_t guest_w_ = 640, guest_h_ = 480;
@@ -2456,6 +2462,7 @@ void VulkanBackend::UploadTarget(Target& t, const Surface& s) {
     std::vector<uint8_t> px;
     uint32_t pitch;
     bool over = !t.drawn && d.width == t.gw && d.height == t.gh && t.read.size() == size_t(t.gw) * t.gh * 4;
+    TraceMenuOp("UP", t, 0, uint64_t(d.width) << 32 | d.height | (over ? (uint64_t(1) << 63) : 0));
     if (over) {
         pitch = t.gw * 4;
         px = LatchCpuChanges(t);
@@ -2493,6 +2500,7 @@ void VulkanBackend::Blit(Image& dst, const VkRect2D& to, Image& src, const float
 
 // a copy of the target to read while drawing to it
 Image* VulkanBackend::Feedback(Target& t) {
+    TraceMenuOp("FB", t, draw_rt_ ? draw_rt_->data : 0, 0);
     if (!t.fb && !CreateImage(t.fb, t.img.fmt, t.w, t.h, 1, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                               VK_IMAGE_VIEW_TYPE_2D))
         return nullptr;
@@ -2615,6 +2623,7 @@ VkImageView VulkanBackend::BindTargetTexture(const State& s, int stage, const Te
     if (&t == draw_ds_) return VK_NULL_HANDLE;
     bool feedback = &t == draw_rt_;
     stages.rt[stage] = true;
+    stages.feedback[stage] = false;
     stages.gw[stage] = t.depth ? 0 : t.gw;
     if (!t.depth && LatchCpuWrite(t)) {
         Surface su;
@@ -2632,6 +2641,7 @@ VkImageView VulkanBackend::BindTargetTexture(const State& s, int stage, const Te
     }
     stages.fmt[stage] = t.img.fmt;
     if (feedback) {
+        stages.feedback[stage] = true;
         Image* fb = Feedback(t);
         return fb ? fb->view : VK_NULL_HANDLE;
     }
@@ -2736,6 +2746,7 @@ VkImageView VulkanBackend::BindTexture(const State& s, int stage, DrawTextures& 
     TexInfo& info = stages.info[stage];
     info = {};
     stages.rt[stage] = false;
+    stages.feedback[stage] = false;
     stages.gw[stage] = 0;
     stages.k[stage] = 1;
     stages.wide[stage] = 0;
@@ -2808,6 +2819,37 @@ void VulkanBackend::BuildPipelineKey(const State& s, const Assembled& a, const D
     KeyRasterizer(s, a, k);
 }
 
+// Temporary capture of the target mutation sequence. The screenshots show selection backgrounds persisting after
+// navigation, so record the CPU uploads, clears, copies, feedback snapshots and pretransformed UI writes—not another
+// guessed shader change. The address/sequence makes GLES and Vulkan traces directly comparable.
+void VulkanBackend::TraceMenuOp(const char* op, const Target& target, uint32_t other, uint64_t detail) const {
+    if (target.gw != 640 || target.gh != 480 || menu_trace_ >= 768) return;
+    LOGR("menu-flow vulkan: %03u %s dst %08X src %08X x %llX", menu_trace_++, op, target.data, other,
+         (unsigned long long)detail);
+}
+
+void VulkanBackend::TraceMenuDraw(const State& s, const Assembled& a, const DrawShaders&,
+                                  const DrawTextures& stages, const PixelKey& pk, bool skipped) const {
+    if (!draw_rt_ || draw_rt_->gw != 640 || draw_rt_->gh != 480 || !a.pretransformed || menu_trace_ >= 768) return;
+    uint32_t tex[2] = {};
+    for (int i = 0; i < 2; i++) {
+        TextureDesc d;
+        if (s.textures[size_t(i)] && Describe(s.textures[size_t(i)], d)) tex[i] = d.data;
+    }
+    const uint32_t vertices = a.index_count ? a.index_count : a.draw_count;
+    const uint64_t vb = a.buffer_count && a.buffers[0].src ? Hash(a.buffers[0].src, a.buffers[0].bytes) : 0;
+    const uint64_t vsc = Hash(s.vsc.data(), sizeof(s.vsc));
+    const uint64_t state = Hash(s.simple.data(), sizeof(s.simple));
+    LOGR("menu-flow vulkan: %03u DR dst %08X n%u v%llX c%llX q%llX pk%llX skip%u blend%u %X/%X mask%X alpha%u %X/%u "
+         "t0 %08X f%X rt%u fb%u t1 %08X f%X rt%u fb%u vp %u,%u %u,%u",
+         menu_trace_++, draw_rt_->data, vertices, (unsigned long long)vb, (unsigned long long)vsc,
+         (unsigned long long)state, (unsigned long long)Hash(&pk, sizeof(pk)), skipped,
+         SimpleState(s, kMBlendEnable), SimpleState(s, kMSrcBlend), SimpleState(s, kMDestBlend),
+         SimpleState(s, kMColorWriteEnable), SimpleState(s, kMAlphaTestEnable), SimpleState(s, kMAlphaFunc),
+         SimpleState(s, kMAlphaRef), tex[0], pk.tex[0].flags, stages.gw[0], stages.feedback[0], tex[1],
+         pk.tex[1].flags, stages.gw[1], stages.feedback[1], s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h);
+}
+
 // An undersized colour target additively composited over the full game frame is the unstable Android glow path. On
 // affected levels it is a soft-focus copy of the whole world rather than isolated highlights, so omit precisely that
 // signature. A composite done any other way (one pass mixing both, alpha blended) is left alone.
@@ -2849,8 +2891,10 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 
     DrawTextures stages;
     if (!BindStageTextures(s, stages) || !draw_rt_ && !draw_ds_) return;
-    if (GlowComposite(s, stages)) return;
+    const bool skip_glow = GlowComposite(s, stages);
     PixelKey pk = MakePixelKey(s, stages.info);
+    TraceMenuDraw(s, a, sh, stages, pk, skip_glow);
+    if (skip_glow) return;
     sh.pkey = Hash(&pk, sizeof(pk));
     EnsurePixelShader(pk, sh);
     if (!sh.vs || !sh.ps) return;
@@ -2955,6 +2999,7 @@ void VulkanBackend::ClearTarget(Target& t, const State& s, uint32_t count, const
         add(ScaledRect(t, int(v.x), int(v.y), int(v.x + v.w), int(v.y + v.h)));
     }
     t.drawn = true;
+    TraceMenuOp("CL", t, flags, color);
     if (rs.empty()) return;
     VkClearAttachment ca{};
     if (t.depth) {
@@ -2996,6 +3041,7 @@ void VulkanBackend::Copy(const Surface& src, const Surface& dst, uint32_t count,
     Target* dst_t = EnsureTarget(dst, false);
     src_t = FindTarget(src, false);
     if (!dst_t || !src_t || src_t == dst_t) return;
+    TraceMenuOp("CP", *dst_t, src_t->data, uint64_t(count) << 32 | uint64_t(src_rects != 0) << 1 | (dst_points != 0));
     Transition(src_t->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     Transition(dst_t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     float dst_scale = float(dst_t->w) / dst_t->gw;
@@ -3040,6 +3086,7 @@ void VulkanBackend::Sync(uint32_t data, uint32_t) {
     auto it = targets_.find(TargetMapKey(data, false));
     if (it == targets_.end() || !it->second.drawn) return;
     Target& t = it->second;
+    TraceMenuOp("RD", t, 0, t.drawn ? 1 : 0);
     Image down;
     Image* src = CopySource(t, down);
     std::vector<uint8_t> px;

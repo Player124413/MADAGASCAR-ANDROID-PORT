@@ -222,22 +222,9 @@ struct DrawTextures {
     GLenum target[4] = {GL_TEXTURE_2D, GL_TEXTURE_2D, GL_TEXTURE_2D, GL_TEXTURE_2D};
     GLuint tex[4] = {};
     bool unfilterable[4] = {};
-    bool rt[4] = {};  // a colour render target; its half-texel read offset is stored in DrawConstants::texsize
+    bool feedback[4] = {};  // temporary menu-flow capture: this stage reads a snapshot of the target being written
     uint32_t gw[4] = {};  // guest width for a colour render target; zero for an ordinary texture/depth
 };
-
-// Vulkan represents a render-target sample as an ordinary texture coordinate plus this constant console half-pixel
-// offset. Keep the same pixel shader path on GLES; the old GLES-only kTexTarget derivative rewrite changed menu
-// composites at the seams between their triangles.
-void FillTargetTexelConstants(const State& s, const DrawTextures& stages, DrawConstants& c) {
-    for (int i = 0; i < 4; i++) {
-        if (!stages.rt[i]) continue;
-        TextureDesc d;
-        if (!s.textures[size_t(i)] || !Describe(s.textures[size_t(i)], d) || !d.width || !d.height) continue;
-        c.texsize[i][2] = -0.5f / float(d.width);
-        c.texsize[i][3] = -0.5f / float(d.height);
-    }
-}
 
 uint32_t GuestPitch(uint32_t width) { return (width * 4 + 63) & ~63u; }
 
@@ -373,6 +360,9 @@ private:
     void UploadTexture(GlTex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* guest, const uint32_t* palette);
     GLuint Sampler(const State& s, int stage, const DrawTextures& stages);
     bool GlowComposite(const State& s, const DrawTextures& stages) const;
+    void TraceMenuOp(const char* op, const GlTarget& target, uint32_t other, uint64_t detail) const;
+    void TraceMenuDraw(const State& s, const Assembled& a, const DrawShaders& sh, const DrawTextures& stages,
+                       const PixelKey& pk, bool skipped) const;
     void ApplyState(const State& s, const Assembled& a, bool has_rt, bool has_ds);
     void SetScissor(bool on);
 
@@ -422,6 +412,8 @@ private:
     GLuint dummy_[4] = {};                               // by TexKind
     GLuint vao_ = 0;
     GLuint present_fbo_ = 0;
+    // Temporary bounded capture for stale menu-selection trails. It is removed with the corrective change.
+    mutable uint32_t menu_trace_ = 0;
     GlTarget* bound_rt_ = nullptr;
     GlTarget* bound_ds_ = nullptr;
     GLuint bound_fbo_ = ~0u;
@@ -699,6 +691,7 @@ void GlesBackend::Sync(uint32_t data, uint32_t) {
     auto it = targets_.find(uint64_t(data) << 1);
     if (it == targets_.end() || it->second.depth || !it->second.drawn) return;
     GlTarget& t = it->second;
+    TraceMenuOp("RD", t, 0, t.drawn ? 1 : 0);
     const GLenum attachment = GL_COLOR_ATTACHMENT0;
     glBindFramebuffer(GL_READ_FRAMEBUFFER, present_fbo_);
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, t.tex, 0);
@@ -877,6 +870,7 @@ bool GlesBackend::UploadTarget(GlTarget& t, const TextureDesc& d) {
     uint32_t pitch = 0;
     const bool merge = !t.drawn && d.width == t.gw && d.height == t.gh &&
                        t.read.size() == size_t(t.gw) * t.gh * 4;
+    TraceMenuOp("UP", t, 0, uint64_t(d.width) << 32 | d.height | (merge ? (uint64_t(1) << 63) : 0));
     if (merge) {
         LatchCpuChanges(t);
         pixels = t.read;
@@ -1096,7 +1090,7 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
     stages.target[stage] = GL_TEXTURE_2D;
     stages.tex[stage] = dummy_[kTex2D];
     stages.unfilterable[stage] = false;
-    stages.rt[stage] = false;
+    stages.feedback[stage] = false;
     stages.gw[stage] = 0;
     TextureDesc d;
     if (!s.textures[size_t(stage)] || !Describe(s.textures[size_t(stage)], d)) return false;
@@ -1115,6 +1109,7 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
         // feedback snapshot; otherwise title/video/HUD passes sample a stale (often black) target.
         if (!t.depth && LatchCpuWrite(t)) UploadTarget(t, d);
         if (&t == bound_rt_ || &t == bound_ds_) {
+            TraceMenuOp("FB", t, bound_rt_ ? bound_rt_->data : 0, uint64_t(stage));
             // OpenGL cannot sample an attachment while it is being rendered to. Snapshot it first, matching Vulkan's
             // feedback image, instead of silently substituting a black dummy and losing glow/water/post-process draws.
             if (!t.feedback) {
@@ -1129,13 +1124,14 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
                 return false;
             }
             stages.tex[stage] = t.feedback;
+            stages.feedback[stage] = true;
         } else {
             stages.tex[stage] = t.tex;
         }
         if (fi.depth) {
             info.shadow = ShadowDepthKind(d.format);
         } else {
-            stages.rt[stage] = true;
+            info.flags |= kTexTarget;
             stages.gw[stage] = t.gw;
         }
         return true;
@@ -1356,6 +1352,37 @@ void GlesBackend::ApplyState(const State& s, const Assembled& a, bool has_rt, bo
     if (s.rs[kRsFillMode] == kFillWireframe) LOG_FIRST(1, "gles: wireframe is drawn solid (ES has no polygon mode)");
 }
 
+// Temporary capture of the target mutation sequence. The screenshots show selection backgrounds persisting after
+// navigation, so record the CPU uploads, clears, copies, feedback snapshots and pretransformed UI writes—not another
+// guessed shader change. The address/sequence makes GLES and Vulkan traces directly comparable.
+void GlesBackend::TraceMenuOp(const char* op, const GlTarget& target, uint32_t other, uint64_t detail) const {
+    if (target.gw != 640 || target.gh != 480 || menu_trace_ >= 768) return;
+    LOGR("menu-flow gles: %03u %s dst %08X src %08X x %llX", menu_trace_++, op, target.data, other,
+         (unsigned long long)detail);
+}
+
+void GlesBackend::TraceMenuDraw(const State& s, const Assembled& a, const DrawShaders&, const DrawTextures& stages,
+                                const PixelKey& pk, bool skipped) const {
+    if (!bound_rt_ || bound_rt_->gw != 640 || bound_rt_->gh != 480 || !a.pretransformed || menu_trace_ >= 768) return;
+    uint32_t tex[2] = {};
+    for (int i = 0; i < 2; i++) {
+        TextureDesc d;
+        if (s.textures[size_t(i)] && Describe(s.textures[size_t(i)], d)) tex[i] = d.data;
+    }
+    const uint32_t vertices = a.index_count ? a.index_count : a.draw_count;
+    const uint64_t vb = a.buffer_count && a.buffers[0].src ? Hash(a.buffers[0].src, a.buffers[0].bytes) : 0;
+    const uint64_t vsc = Hash(s.vsc.data(), sizeof(s.vsc));
+    const uint64_t state = Hash(s.simple.data(), sizeof(s.simple));
+    LOGR("menu-flow gles: %03u DR dst %08X n%u v%llX c%llX q%llX pk%llX skip%u blend%u %X/%X mask%X alpha%u %X/%u "
+         "t0 %08X f%X rt%u fb%u t1 %08X f%X rt%u fb%u vp %u,%u %u,%u",
+         menu_trace_++, bound_rt_->data, vertices, (unsigned long long)vb, (unsigned long long)vsc,
+         (unsigned long long)state, (unsigned long long)Hash(&pk, sizeof(pk)), skipped,
+         SimpleState(s, kMBlendEnable), SimpleState(s, kMSrcBlend), SimpleState(s, kMDestBlend),
+         SimpleState(s, kMColorWriteEnable), SimpleState(s, kMAlphaTestEnable), SimpleState(s, kMAlphaFunc),
+         SimpleState(s, kMAlphaRef), tex[0], pk.tex[0].flags, stages.gw[0], stages.feedback[0], tex[1],
+         pk.tex[1].flags, stages.gw[1], stages.feedback[1], s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h);
+}
+
 // An undersized colour target additively composited over the full game frame is the unstable Android glow path: on
 // affected levels it turns into a soft-focus copy of the whole world. Omit precisely that signature on GLES, matching
 // Vulkan. Ordinary smaller targets (minimaps, UI, reflections) do not satisfy the full-frame destination and additive
@@ -1415,9 +1442,11 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
         PerfTimer bind_timer(perf_.bind_ms);
         for (int i = 0; i < 4; i++) BindTexture(s, i, stages);
     }
-    if (GlowComposite(s, stages)) return;
+    const bool skip_glow = GlowComposite(s, stages);
     PixelKey pk = MakePixelKey(s, stages.info);
     pk.quad = sh.quad;
+    TraceMenuDraw(s, a, sh, stages, pk, skip_glow);
+    if (skip_glow) return;
     sh.pkey = Hash(&pk, sizeof(pk));
     auto pit = shader_keys_.find(sh.pkey ^ kPixelKeySalt);  // pixel keys share the map, the salt keeps them apart
     if (pit != shader_keys_.end()) {
@@ -1444,7 +1473,6 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     SurfaceSize(rt ? s.rt : s.zs, size.w, size.h);
     DrawConstants c{};
     FillDrawConstants(s, sh, a.topology, size, 0.5f * (sx_ + sy_), c);
-    FillTargetTexelConstants(s, stages, c);
     static_assert(sizeof(s.vsc) == sizeof(last_vsc_), "vertex constants: 192 float4");
     if (last_vsc_at_ == ~size_t(0) || std::memcmp(last_vsc_.data(), s.vsc.data(), sizeof(last_vsc_)) != 0) {
         std::memcpy(last_vsc_.data(), s.vsc.data(), sizeof(last_vsc_));
@@ -1559,6 +1587,7 @@ void GlesBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, ui
     GlTarget* rt = (flags & kClearTarget) ? EnsureTarget(s.rt, false) : nullptr;
     GlTarget* ds = (flags & (kClearZ | kClearStencil)) ? EnsureTarget(s.zs, true) : nullptr;
     if (!rt && !ds) return;
+    if (rt) TraceMenuOp("CL", *rt, flags, color);
     if (rt && LatchCpuWrite(*rt)) {
         TextureDesc d;
         if (DescribeSurface(s.rt, d)) UploadTarget(*rt, d);
@@ -1645,6 +1674,7 @@ void GlesBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, u
     GlTarget* dt = EnsureTarget(dst, depth);
     st = FindTarget(src, depth);  // EnsureTarget may have replaced a same-address target
     if (!st || !dt || st == dt) return;
+    TraceMenuOp("CP", *dt, st->data, uint64_t(count) << 32 | uint64_t(src_rects != 0) << 1 | (dst_points != 0));
     const uint32_t n = count ? count : 1;
     for (uint32_t i = 0; i < n; i++) {
         int32_t l = 0, t = 0, r = int32_t(st->gw), b = int32_t(st->gh), dx = 0, dy = 0;  // console pixels
