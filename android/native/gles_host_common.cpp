@@ -238,8 +238,21 @@ uint64_t VertexKey(const State& s, const Assembled& a, const DrawKind& k) {
     return vkey;
 }
 
+std::string VertexProgramScreenSpaceHlsl(const VertexShader& vs, uint16_t regs, uint64_t decode) {
+    // Madagascar's 2D layer leaves oPos.w at exactly zero in its vertex programs. Treat it as the same screen-space
+    // w=1 convention as XYZRHW, as the Vulkan renderer does. Sending that zero through magclamp instead produces an
+    // almost-zero clip w on GLES: menu quads then acquire invalid interpolation and their selected green background
+    // can vanish or land on unrelated rows. World programs provide a real w and retain the normal path.
+    std::string src = VertexProgramHlsl(vs.program, regs, decode);
+    constexpr const char kClamp[] = "    p.w = magclamp(p.w);\n";
+    constexpr const char kScreenSpace[] = "    p.w = p.w == 0 ? 1 : magclamp(p.w);\n";
+    const size_t at = src.find(kClamp);
+    if (at != std::string::npos) src.replace(at, sizeof(kClamp) - 1, kScreenSpace);
+    return src;
+}
+
 std::string VertexHlsl(const State& s, const Assembled& a, const DrawKind& k) {
-    std::string src = k.prog ? VertexProgramHlsl(s.vs->program, a.regs, a.decode)
+    std::string src = k.prog ? VertexProgramScreenSpaceHlsl(*s.vs, a.regs, a.decode)
                              : FixedVertexHlsl(a.regs, a.pretransformed, a.decode, k.fk);
     return k.quad ? QuadHlsl(std::move(src)) : src;
 }
