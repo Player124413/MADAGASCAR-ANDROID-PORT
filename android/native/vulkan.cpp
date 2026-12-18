@@ -992,6 +992,9 @@ public:
     void Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
                uint32_t stencil) override;
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override;
+    bool SupportsCapturedDraw() const override { return true; }
+    void DrawCaptured(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices,
+                      const Assembled& assembled) override;
     void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects, uint32_t dst_points) override;
     void Present(const Surface& front) override;
     void Sync(uint32_t data, uint32_t size) override;
@@ -1108,6 +1111,7 @@ private:
     bool ReadBack(Image& im, uint32_t w, uint32_t h, std::vector<uint8_t>& out);
 
     // draws
+    void DrawAssembled(const State& s, uint32_t count, const Assembled& a);
     void EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh);
     void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh);
     bool BindStageTextures(const State& s, DrawTextures& stages);
@@ -2879,7 +2883,16 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (DepthCopy(s)) return;
     Assembled& a = asm_;
     if (!Assemble(s, prim, start, count, indices, a)) return;
+    DrawAssembled(s, count, a);
+}
 
+void VulkanBackend::DrawCaptured(const State& s, uint32_t, uint32_t, uint32_t count, const uint8_t*,
+                                 const Assembled& assembled) {
+    if (DepthCopy(s)) return;
+    DrawAssembled(s, count, assembled);
+}
+
+void VulkanBackend::DrawAssembled(const State& s, uint32_t count, const Assembled& a) {
     // the targets, CPU writes to them first
     Target* rt = EnsureTarget(s.rt, false);
     Target* ds = s.rs[kRsZEnable] || s.rs[kRsStencilEnable] ? EnsureTarget(s.zs, true) : nullptr;

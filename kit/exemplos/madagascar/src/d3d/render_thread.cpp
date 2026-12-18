@@ -24,6 +24,7 @@
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend.h"
+#include "gpu/vertex.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 
@@ -56,6 +57,8 @@ struct Cmd {
     // index in Batch::vs / ps: the shader changed
     int32_t vs = -1;
     int32_t ps = -1;
+    // assembled draw captured on the title thread; kNoCapturedDraw leaves the backend's normal path intact
+    uint32_t captured = ~0u;
     Surface s1;
     Surface s2;
 };
@@ -64,6 +67,7 @@ struct Batch {
     uint64_t id = 0;
     std::vector<Cmd> cmds;
     std::vector<uint8_t> bytes;
+    std::vector<Assembled> captured_draws;
     std::vector<std::shared_ptr<VertexShader>> vs;
     std::vector<std::shared_ptr<PixelShader>> ps;
 };
@@ -161,6 +165,18 @@ public:
         if (indices) {
             c.d = 1;
             c.data = Put(indices, size_t(count) * 2);
+        }
+        // A D3D draw consumes the submitted vertex range, not whichever contents happen to be in a dynamic guest
+        // buffer when this worker eventually reaches it.  Capturing the fully assembled input here removes the race
+        // between menu updates reusing a stream and GLES's different command pacing.  The fallback preserves unusual
+        // malformed draws exactly as before.
+        if (inner_->SupportsCapturedDraw()) {
+            Assembled captured;
+            if (Assemble(s, prim, start, count, indices, captured)) {
+                SnapshotAssembled(captured);
+                c.captured = uint32_t(cur_->captured_draws.size());
+                cur_->captured_draws.push_back(std::move(captured));
+            }
         }
         cur_->cmds.push_back(c);
         for (uint32_t tex : s.textures) Use(tex);
@@ -463,6 +479,7 @@ private:
             uint64_t id = b->id;
             b->cmds.clear();
             b->bytes.clear();
+            b->captured_draws.clear();
             b->vs.clear();
             b->ps.clear();
             {
@@ -492,7 +509,12 @@ private:
                 if (c.ps >= 0) state_.ps = b.ps[size_t(c.ps)];
                 break;
             }
-            case Op::Draw: inner_->Draw(state_, c.a, c.b, c.c, c.d ? data : nullptr); break;
+            case Op::Draw:
+                if (c.captured < b.captured_draws.size())
+                    inner_->DrawCaptured(state_, c.a, c.b, c.c, c.d ? data : nullptr, b.captured_draws[c.captured]);
+                else
+                    inner_->Draw(state_, c.a, c.b, c.c, c.d ? data : nullptr);
+                break;
             case Op::Clear: inner_->Clear(state_, c.a, c.size ? data : nullptr, c.b, c.c, c.f, c.d); break;
             case Op::Copy: inner_->Copy(c.s1, c.s2, c.a, c.b, c.c); break;
             case Op::Present: inner_->Present(c.s1); break;

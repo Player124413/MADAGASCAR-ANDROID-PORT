@@ -50,7 +50,15 @@ struct Assembled {
     uint32_t draw_count = 0;
     int32_t base_vertex = 0;
     std::array<std::vector<uint8_t>, 16> gathered;  // raw vertices copied in draw order when the indices are sparse
+    // A threaded backend owns the source bytes submitted for a draw.  These copies keep raw dense streams and native
+    // index lists stable after the title reuses a dynamic vertex buffer for a later draw.
+    std::array<std::vector<uint8_t>, 16> snapshot_buffers;
+    std::vector<uint8_t> snapshot_indices;
 };
+
+// Deep-copy the raw source ranges and index list currently referenced by a draw.  Converted and gathered paths are
+// copied too so an Assembled can move safely from the title thread to the render worker without guest-memory pointers.
+void SnapshotAssembled(Assembled& draw);
 
 // the FVF bits translated to the register layout the XDK's declarations use
 void FvfInputs(uint32_t fvf, VertexShader& out);

@@ -58,6 +58,11 @@ public:
     void Draw(const State& state, uint32_t primitive, uint32_t start, uint32_t count, const uint8_t* indices) override {
         inner_->Draw(state, primitive, start, count, indices);
     }
+    bool SupportsCapturedDraw() const override { return inner_ && inner_->SupportsCapturedDraw(); }
+    void DrawCaptured(const State& state, uint32_t primitive, uint32_t start, uint32_t count, const uint8_t* indices,
+                      const Assembled& assembled) override {
+        inner_->DrawCaptured(state, primitive, start, count, indices, assembled);
+    }
     void Copy(const Surface& source, const Surface& destination, uint32_t count, uint32_t sourceRects,
               uint32_t destinationPoints) override {
         inner_->Copy(source, destination, count, sourceRects, destinationPoints);

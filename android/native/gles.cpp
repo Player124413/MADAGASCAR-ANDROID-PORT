@@ -157,39 +157,6 @@ AttribFormat VertexFormat(uint8_t dxgi) {
 
 GLenum TexTarget(TexKind k) { return k == kTex3D ? GL_TEXTURE_3D : k == kTexCube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D; }
 
-// Vulkan already treats a unit-coordinate draw as clamped when the title left a stage set to WRAP. The finite quad is
-// not meant to tile, and the renderer's half-pixel target adjustment can take its edge samples just outside 0..1.
-// Keeping GLES on WRAP there can read the opposite edge of a depth mask. Apply the same condition as Vulkan: only
-// small raw draws whose actual UVs are unit coordinates, and only stages explicitly set to WRAP.
-bool UnitTexcoords(const Assembled& a) {
-    constexpr float kLo = -1e-4f, kHi = 1.0001f;
-    constexpr uint32_t kSmallDrawVertices = 4096;
-    if (!a.vertices.empty() || !a.vertex_count || a.vertex_count > kSmallDrawVertices) return false;
-    bool any = false;
-    for (int r = 0; r < 16; r++) {
-        const VertexElement& e = a.elements[size_t(r)];
-        if (!(a.regs >> r & 1) || e.format != DXGI_FORMAT_R32G32_FLOAT) continue;
-        const VertexBuffer& vb = a.buffers[e.buffer];
-        if (!vb.src || !vb.stride || uint64_t(a.vertex_count) * vb.stride > vb.bytes) return false;
-        for (uint32_t v = 0; v < a.vertex_count; v++) {
-            float uv[2];
-            std::memcpy(uv, vb.src + size_t(v) * vb.stride + e.offset, sizeof(uv));
-            if (!(uv[0] >= kLo && uv[0] <= kHi && uv[1] >= kLo && uv[1] <= kHi)) return false;
-        }
-        any = true;
-    }
-    return any;
-}
-
-constexpr uint32_t kTaddressWrap = 1;
-constexpr uint32_t kTaddressClamp = 3;
-
-bool AnyStageWraps(const State& s) {
-    for (const auto& t : s.tss)
-        if (t[kTssAddressU] == kTaddressWrap || t[kTssAddressV] == kTaddressWrap) return true;
-    return false;
-}
-
 const char* GlError(GLenum e) {
     switch (e) {
         case GL_INVALID_ENUM: return "invalid enum";
@@ -355,6 +322,9 @@ public:
     void Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
                uint32_t stencil) override;
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override;
+    bool SupportsCapturedDraw() const override { return true; }
+    void DrawCaptured(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices,
+                      const Assembled& assembled) override;
     void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects, uint32_t dst_points) override;
     void Present(const Surface& front) override;
     void Sync(uint32_t data, uint32_t size) override;
@@ -387,11 +357,12 @@ private:
     bool UploadTarget(GlTarget& t, const TextureDesc& d);
     bool DepthCopy(const State& s);
     // draw
+    void DrawAssembled(const State& s, uint32_t count, const Assembled& a);
     GLuint Shader(const std::string& hlsl, spirv::Stage stage, uint64_t& hash);
     GLuint Program(uint64_t vh, uint64_t ph, GLuint vs, GLuint ps);
     bool BindTexture(const State& s, int stage, DrawTextures& stages);
     void UploadTexture(GlTex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* guest, const uint32_t* palette);
-    GLuint Sampler(const State& s, int stage, const DrawTextures& stages, bool clamp);
+    GLuint Sampler(const State& s, int stage, const DrawTextures& stages);
     bool GlowComposite(const State& s, const DrawTextures& stages) const;
     void TraceMenuOp(const char* op, const GlTarget& target, uint32_t other, uint64_t detail) const;
     void TraceMenuDraw(const State& s, const Assembled& a, const DrawShaders& sh, const DrawTextures& stages,
@@ -1256,7 +1227,7 @@ bool GlesBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
     return true;
 }
 
-GLuint GlesBackend::Sampler(const State& s, int i, const DrawTextures& stages, bool clamp) {
+GLuint GlesBackend::Sampler(const State& s, int i, const DrawTextures& stages) {
     const auto& t = s.tss[size_t(i)];
     const uint32_t mag = t[kTssMagFilter], min = t[kTssMinFilter], mip = t[kTssMipFilter];
     auto lin = [](uint32_t f) { return f >= kTexfLinear; };
@@ -1273,8 +1244,8 @@ GLuint GlesBackend::Sampler(const State& s, int i, const DrawTextures& stages, b
     const bool lmip = mip == kTexfLinear && !point && !shadow;
     k.min = lmip ? (lmin ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR)
                  : (lmin ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST);
-    k.wrap[0] = GLint(Address(clamp && t[kTssAddressU] == kTaddressWrap ? kTaddressClamp : t[kTssAddressU]));
-    k.wrap[1] = GLint(Address(clamp && t[kTssAddressV] == kTaddressWrap ? kTaddressClamp : t[kTssAddressV]));
+    k.wrap[0] = GLint(Address(t[kTssAddressU]));
+    k.wrap[1] = GLint(Address(t[kTssAddressV]));
     k.wrap[2] = GLint(Address(t[kTssAddressW]));
     // no mip filter: the level MaxMipLevel names, as on Vulkan
     k.min_lod = float(t[kTssMaxMipLevel]);
@@ -1448,7 +1419,19 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     if (DepthCopy(s)) return;
     Assembled& a = asm_;
     if (!Assemble(s, prim, start, count, indices, a)) return;
+    DrawAssembled(s, count, a);
+}
 
+void GlesBackend::DrawCaptured(const State& s, uint32_t, uint32_t, uint32_t count, const uint8_t*,
+                               const Assembled& assembled) {
+    if (!MakeCurrent()) return;
+    PerfTimer draw_timer(perf_.draw_ms);
+    perf_.draws++;
+    if (DepthCopy(s)) return;
+    DrawAssembled(s, count, assembled);
+}
+
+void GlesBackend::DrawAssembled(const State& s, uint32_t count, const Assembled& a) {
     GlTarget* rt = EnsureTarget(s.rt, false);
     GlTarget* ds = s.rs[kRsZEnable] || s.rs[kRsStencilEnable] ? EnsureTarget(s.zs, true) : nullptr;
     if (rt && ds && (rt->w != ds->w || rt->h != ds->h)) ds = nullptr;
@@ -1577,13 +1560,10 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
 
     glBindBufferRange(GL_UNIFORM_BUFFER, 0, uniforms_.buffer(), GLintptr(last_vsc_at_), sizeof(s.vsc));
     glBindBufferRange(GL_UNIFORM_BUFFER, 1, uniforms_.buffer(), GLintptr(last_dc_at_), sizeof(DrawConstants));
-    // Match Vulkan's edge policy for the menu's unit-coordinate depth-mask composite. The sampler itself remains
-    // title-controlled for all other geometry, including UVs that intentionally tile.
-    const bool clamp_unit_quad = AnyStageWraps(s) && UnitTexcoords(a);
     for (int i = 0; i < 4; i++) {
         glActiveTexture(GL_TEXTURE0 + GLenum(i));
         glBindTexture(stages.target[i], stages.tex[i]);
-        glBindSampler(GLuint(i), Sampler(s, i, stages, clamp_unit_quad));
+        glBindSampler(GLuint(i), Sampler(s, i, stages));
     }
 
     glBindBuffer(GL_ARRAY_BUFFER, vertices_.buffer());

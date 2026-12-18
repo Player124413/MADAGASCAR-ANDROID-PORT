@@ -187,6 +187,8 @@ void ResetAssembled(Assembled& out) {
     out.draw_count = 0;
     out.index_count = 0;
     out.base_vertex = 0;
+    for (auto& b : out.snapshot_buffers) b.clear();
+    out.snapshot_indices.clear();
 }
 
 // the draw as Assemble got it, plus the vertex range it reads
@@ -470,6 +472,27 @@ bool Assemble(const State& s, uint32_t prim, uint32_t start, uint32_t count, con
     bool raw = kRawVertices && RawReadable(s, inputs);
     if (raw) return AssembleRaw(s, inputs, d, out);
     return AssembleConverted(s, inputs, d, out);
+}
+
+void SnapshotAssembled(Assembled& draw) {
+    for (uint32_t i = 0; i < draw.buffer_count; i++) {
+        VertexBuffer& b = draw.buffers[i];
+        auto& copy = draw.snapshot_buffers[i];
+        if (!b.src || !b.bytes) {
+            copy.clear();
+            continue;
+        }
+        copy.assign(b.src, b.src + b.bytes);
+        b.src = copy.data();
+    }
+    const uint32_t index_bytes = draw.index_count * (draw.index16 ? 2u : 4u);
+    if (draw.index_src && index_bytes) {
+        const uint8_t* src = static_cast<const uint8_t*>(draw.index_src);
+        draw.snapshot_indices.assign(src, src + index_bytes);
+        draw.index_src = draw.snapshot_indices.data();
+    } else {
+        draw.snapshot_indices.clear();
+    }
 }
 
 }  // namespace gpu
