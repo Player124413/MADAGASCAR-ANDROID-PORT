@@ -126,10 +126,11 @@ namespace app {
 namespace {
 
 const char* kModes[] = {"fullscreen", "borderless", "windowed"};
-// Bump when first-run settings change. Version 6 makes the Android-wide 21:9 mode edge-to-edge by default; standard
-// 16:9 remains available in the launcher for players who explicitly prefer it. Version 8 removes the unstable
-// low-resolution glow composite so the base game image is the only Android presentation path.
-constexpr int kDefaults = 8;
+// Bump when Android defaults change. Version 8 made the wide presentation edge-to-edge and removed the unstable
+// low-resolution glow composite. Version 9 resets legacy Android post-processing and scaling once: a prior build can
+// otherwise keep a saved low-resolution or filtered game frame even after its renderer has been corrected.
+constexpr int kDefaults = 9;
+constexpr int kAspectDefaults = 8;
 
 std::filesystem::path File() { return ExeDir() / kGame.settings; }
 
@@ -197,19 +198,25 @@ void Load() {
     s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
     s.join_ip = t["join_ip"].value_or(s.join_ip);
     int64_t defaults = t["defaults"].value_or(int64_t(0));
-    bool migrate_sharp_defaults = defaults < 4;
-    bool migrate_aspect = defaults < kDefaults;
-    if (migrate_sharp_defaults) PhoneFrameDefaults(s);
+    // A configuration written by any build before v9 may retain the old reduced-resolution frame or a whole-frame
+    // filter. Those settings blur the world before the Android touch/UI layer is drawn, so they look exactly like a
+    // renderer regression and survive APK updates. Migrate them once to the sharp baseline; a player can still opt
+    // back into an effect explicitly after this version saves the file.
+    bool migrate_sharp_frame = defaults < kDefaults;
+    bool migrate_aspect = defaults < kAspectDefaults;
+    if (migrate_sharp_frame) PhoneFrameDefaults(s);
     for (const Option& o : kGame.options) {
         if (o.flag) *o.flag = t[o.key].value_or(*o.flag);
         else *o.value = t[o.key].value_or(*o.value);
     }
     if (kGame.load) kGame.load(&t);
-    if (migrate_sharp_defaults) {
-        // Existing Android installs used a 67% dynamic frame by default. Migrate that automatic blur away once;
-        // users can turn the performance option back on explicitly from the launcher.
+    if (migrate_sharp_frame) {
+        // Rendering only: leave input, saves, language, aspect choice and frame cadence untouched. These switches all
+        // sample or shrink the completed game frame, while the touch overlay is composited later and remains sharp.
+        game::Opt().screen_filter = 0;
         game::Opt().dynamic_resolution = false;
         game::Opt().anti_aliasing = 0;
+        game::Opt().hdr = false;
     }
     if (migrate_aspect) {
         // v4 used 0 for display stretch and 1 for original 4:3. Neither is player-facing now: first normalize to a

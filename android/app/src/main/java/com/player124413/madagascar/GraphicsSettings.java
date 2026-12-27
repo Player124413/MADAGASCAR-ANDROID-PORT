@@ -16,8 +16,9 @@ import java.util.regex.Pattern;
 /** Launcher-side editor for the graphics keys read by android/native/main.cpp and game_info.cpp. */
 final class GraphicsSettings {
     static final String FILE_NAME = "madagascar.toml";
-    // Must match android/native/main.cpp. Version 8 permanently removes the unstable low-resolution glow pass.
-    private static final int DEFAULTS_VERSION = 8;
+    // Must match android/native/main.cpp. Version 9 restores a sharp game frame after older saved graphics settings.
+    private static final int DEFAULTS_VERSION = 9;
+    private static final int ASPECT_DEFAULTS_VERSION = 8;
 
     static final int[] RENDER_SCALES = {50, 67, 75, 85, 100};
     // 0 is the persisted/native unlimited value. The game keeps its original 30 Hz simulation at every high
@@ -95,13 +96,17 @@ final class GraphicsSettings {
             config.dynamicMinPercent = integer(text, "dynamic_min_percent", config.dynamicMinPercent);
             config.dynamicMaxPercent = integer(text, "dynamic_max_percent", config.dynamicMaxPercent);
             config.dynamicHold = integer(text, "dynamic_hold", config.dynamicHold);
-            if (defaults < 4) {
-                // The old first-run choice rendered at 67% and then enlarged it, which looks like a blur on a phone.
+            if (defaults < DEFAULTS_VERSION) {
+                // Older builds can leave a performance scale or whole-frame post effect saved in the TOML. Those act
+                // beneath the touch overlay and make only the game world look soft after an APK update. Reset this
+                // known legacy state once; any choice made from this v9-or-newer editor remains a deliberate choice.
                 config.renderPercent = 100;
                 config.dynamicResolution = false;
                 config.antiAliasing = 0;
+                config.screenFilter = 0;
+                config.hdr = false;
             }
-            if (defaults < DEFAULTS_VERSION) {
+            if (defaults < ASPECT_DEFAULTS_VERSION) {
                 // Earlier Android defaults showed a narrow centred picture on modern 20:9/21:9 phones. Preserve
                 // standard 16:9 as a choice, but migrate the old default to the edge-to-edge ultrawide presentation.
                 config.aspectRatio = 1;
