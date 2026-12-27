@@ -127,8 +127,8 @@ namespace {
 
 const char* kModes[] = {"fullscreen", "borderless", "windowed"};
 // Bump when Android defaults change. Version 8 made the wide presentation edge-to-edge and removed the unstable
-// low-resolution glow composite. Version 9 resets legacy Android post-processing and scaling once: a prior build can
-// otherwise keep a saved low-resolution or filtered game frame even after its renderer has been corrected.
+// low-resolution glow composite. Version 9 resets only legacy whole-frame post-processing once; render resolution
+// remains entirely under the player's existing setting.
 constexpr int kDefaults = 9;
 constexpr int kAspectDefaults = 8;
 
@@ -198,23 +198,20 @@ void Load() {
     s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
     s.join_ip = t["join_ip"].value_or(s.join_ip);
     int64_t defaults = t["defaults"].value_or(int64_t(0));
-    // A configuration written by any build before v9 may retain the old reduced-resolution frame or a whole-frame
-    // filter. Those settings blur the world before the Android touch/UI layer is drawn, so they look exactly like a
-    // renderer regression and survive APK updates. Migrate them once to the sharp baseline; a player can still opt
-    // back into an effect explicitly after this version saves the file.
-    bool migrate_sharp_frame = defaults < kDefaults;
+    // A configuration written by any build before v9 may retain whole-frame post-processing that makes only the world
+    // look soft beneath the Android touch/UI layer. Migrate those effects once without changing the player's render
+    // resolution, dynamic-resolution choice, frame pacing, aspect choice, input, saves or language.
+    bool migrate_frame_effects = defaults < kDefaults;
     bool migrate_aspect = defaults < kAspectDefaults;
-    if (migrate_sharp_frame) PhoneFrameDefaults(s);
     for (const Option& o : kGame.options) {
         if (o.flag) *o.flag = t[o.key].value_or(*o.flag);
         else *o.value = t[o.key].value_or(*o.value);
     }
     if (kGame.load) kGame.load(&t);
-    if (migrate_sharp_frame) {
-        // Rendering only: leave input, saves, language, aspect choice and frame cadence untouched. These switches all
-        // sample or shrink the completed game frame, while the touch overlay is composited later and remains sharp.
+    if (migrate_frame_effects) {
+        // Rendering effects only. Render resolution and its dynamic controller are deliberately left untouched.
+        // These switches sample the completed game frame, while the touch overlay is composited later and stays sharp.
         game::Opt().screen_filter = 0;
-        game::Opt().dynamic_resolution = false;
         game::Opt().anti_aliasing = 0;
         game::Opt().hdr = false;
     }

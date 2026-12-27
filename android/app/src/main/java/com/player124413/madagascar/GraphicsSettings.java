@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
 /** Launcher-side editor for the graphics keys read by android/native/main.cpp and game_info.cpp. */
 final class GraphicsSettings {
     static final String FILE_NAME = "madagascar.toml";
-    // Must match android/native/main.cpp. Version 9 restores a sharp game frame after older saved graphics settings.
+    // Must match android/native/main.cpp. Version 9 resets legacy whole-frame effects without changing resolution.
     private static final int DEFAULTS_VERSION = 9;
     private static final int ASPECT_DEFAULTS_VERSION = 8;
 
@@ -97,11 +97,9 @@ final class GraphicsSettings {
             config.dynamicMaxPercent = integer(text, "dynamic_max_percent", config.dynamicMaxPercent);
             config.dynamicHold = integer(text, "dynamic_hold", config.dynamicHold);
             if (defaults < DEFAULTS_VERSION) {
-                // Older builds can leave a performance scale or whole-frame post effect saved in the TOML. Those act
-                // beneath the touch overlay and make only the game world look soft after an APK update. Reset this
-                // known legacy state once; any choice made from this v9-or-newer editor remains a deliberate choice.
-                config.renderPercent = 100;
-                config.dynamicResolution = false;
+                // Older builds can leave a whole-frame post effect saved in the TOML. Those act beneath the touch
+                // overlay and make only the game world look soft after an APK update. Reset only those effects once:
+                // renderPercent and dynamicResolution remain exactly as the player chose them.
                 config.antiAliasing = 0;
                 config.screenFilter = 0;
                 config.hdr = false;
