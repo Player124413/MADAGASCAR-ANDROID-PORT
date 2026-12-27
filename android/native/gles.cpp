@@ -322,9 +322,6 @@ public:
     void Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
                uint32_t stencil) override;
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override;
-    bool SupportsCapturedDraw() const override { return true; }
-    void DrawCaptured(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices,
-                      const Assembled& assembled) override;
     void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects, uint32_t dst_points) override;
     void Present(const Surface& front) override;
     void Sync(uint32_t data, uint32_t size) override;
@@ -357,7 +354,6 @@ private:
     bool UploadTarget(GlTarget& t, const TextureDesc& d);
     bool DepthCopy(const State& s);
     // draw
-    void DrawAssembled(const State& s, uint32_t count, const Assembled& a);
     GLuint Shader(const std::string& hlsl, spirv::Stage stage, uint64_t& hash);
     GLuint Program(uint64_t vh, uint64_t ph, GLuint vs, GLuint ps);
     bool BindTexture(const State& s, int stage, DrawTextures& stages);
@@ -1419,19 +1415,7 @@ void GlesBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     if (DepthCopy(s)) return;
     Assembled& a = asm_;
     if (!Assemble(s, prim, start, count, indices, a)) return;
-    DrawAssembled(s, count, a);
-}
 
-void GlesBackend::DrawCaptured(const State& s, uint32_t, uint32_t, uint32_t count, const uint8_t*,
-                               const Assembled& assembled) {
-    if (!MakeCurrent()) return;
-    PerfTimer draw_timer(perf_.draw_ms);
-    perf_.draws++;
-    if (DepthCopy(s)) return;
-    DrawAssembled(s, count, assembled);
-}
-
-void GlesBackend::DrawAssembled(const State& s, uint32_t count, const Assembled& a) {
     GlTarget* rt = EnsureTarget(s.rt, false);
     GlTarget* ds = s.rs[kRsZEnable] || s.rs[kRsStencilEnable] ? EnsureTarget(s.zs, true) : nullptr;
     if (rt && ds && (rt->w != ds->w || rt->h != ds->h)) ds = nullptr;
